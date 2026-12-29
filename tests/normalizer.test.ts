@@ -1,0 +1,179 @@
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_CONFIG } from '../server/configStore';
+import {
+  buildDashboardSnapshot,
+  parsePvStrings,
+  resolveBatteryDirection,
+  resolveBatterySoc,
+  resolveGridDirection,
+} from '../server/normalizer';
+import type { ConnectionState, RawLivoltekBundle } from '../server/types';
+
+function emptyRaw(): RawLivoltekBundle {
+  return {
+    powerFlow: null,
+    overview: null,
+    siteDetails: null,
+    storage: null,
+    hisPowerflow: null,
+    recentSolar: null,
+    recentUtility: null,
+    social: null,
+    deviceDetails: null,
+    deviceRealtime: null,
+    deviceBasic: null,
+    alarms: null,
+    deviceElectricity: null,
+  };
+}
+
+const okConn: ConnectionState = {
+  status: 'connected',
+  lastSuccessAt: Date.now(),
+  lastAttemptAt: Date.now(),
+  nextRetryAt: Date.now() + 60_000,
+  error: null,
+  tokenExpiresAt: null,
+  endpointsOk: 10,
+  endpointsTotal: 10,
+};
+
+describe('resolveBatterySoc fallback cascade', () => {
+  it('prefers storage.currentSoc first', () => {
+    const raw = emptyRaw();
+    raw.storage = { currentSoc: '82.5' };
+    raw.powerFlow = { energySoc: 70 };
+    raw.deviceRealtime = { batterySoc: 65 };
+    expect(resolveBatterySoc(raw)).toBe(82.5);
+  });
+
+  it('falls back to powerFlow.energySoc when storage.currentSoc is missing', () => {
+    const raw = emptyRaw();
+    raw.storage = { currentSoc: null };
+    raw.powerFlow = { energySoc: 71.2 };
+    expect(resolveBatterySoc(raw)).toBe(71.2);
+  });
+
+  it('falls back to latest storage.historyMap energySoc', () => {
+    const raw = emptyRaw();
+    raw.storage = {
+      historyMap: {
+        '1700000000000': [{ time: 1700000000000, energySoc: '55' }],
+        '1700000300000': [{ time: 1700000300000, energySoc: '64.4' }],
+      },
+    };
+    expect(resolveBatterySoc(raw)).toBe(64.4);
+  });
+
+  it('falls back to realtime.batterySoc last', () => {
+    const raw = emptyRaw();
+    raw.deviceRealtime = { batterySoc: '49.8' };
+    expect(resolveBatterySoc(raw)).toBe(49.8);
+  });
+});
+
+describe('grid and battery direction resolution', () => {
+  it('resolves grid status strings and signs', () => {
+    expect(resolveGridDirection('exporting', 1.2)).toBe('exporting');
+    expect(resolveGridDirection('Importing', 0.8)).toBe('importing');
+    expect(resolveGridDirection(null, -1.5)).toBe('exporting');
+    expect(resolveGridDirection(null, 0.9)).toBe('importing');
+    expect(resolveGridDirection('idel', 0)).toBe('idle');
+  });
+
+  it('resolves battery status quirks like disCharging and idel', () => {
+    expect(resolveBatteryDirection('disCharging', 0.5)).toBe('discharging');
+    expect(resolveBatteryDirection('charging', -0.5)).toBe('charging');
+    expect(resolveBatteryDirection('idel', 0)).toBe('idle');
+    expect(resolveBatteryDirection(null, -1.1)).toBe('discharging');
+    expect(resolveBatteryDirection(null, 1.4)).toBe('charging');
+  });
+});
+
+describe('parsePvStrings', () => {
+  it('computes W and active flags from p1..p12 voltage and current', () => {
+    const strings = parsePvStrings({
+      p1Voltage: '350',
+      p1Current: '6.0',
+      p2Voltage: '0',
+      p2Current: '0',
+    });
+    expect(strings).toHaveLength(12);
+    expect(strings[0]).toEqual({
+      index: 1,
+      name: 'PV1',
+      voltageV: 350,
+      currentA: 6,
+      powerW: 2100,
+      active: true,
+    });
+    expect(strings[1].active).toBe(false);
+  });
+});
+
+describe('buildDashboardSnapshot energy today fallbacks & metrics', () => {
+  it('uses deviceBasic daily counters and calculates self-consumption & self-sufficiency', () => {
+    const raw = emptyRaw();
+    raw.powerFlow = {
+      pvPower: 3.5,
+      pvStatus: 'generating',
+      powerGridPower: 1.2,
+      powerGridStatus: 'exporting',
+      loadPower: 1.8,
+      loadStatus: 'consuming',
+      energyPower: 0.5,
+      energyStatus: 'charging',
+      energySoc: 78,
+    };
+    raw.deviceBasic = {
+      powerGenerationDay: 20,
+      loadDay: 15,
+      negativeDay: 8,
+      positiveDay: 3,
+      chargeDay: 4.5,
+      dischargeDay: 2.1,
+      communicationStatus: 1,
+      runningStatus: '0',
+    };
+    raw.overview = { eoutDaily: 19.5, eoutMonth: 410, etotalToGrid: 5200 };
+    raw.storage = { ' BMSCapacity ': '200', currentSoc: '80', cycleCount: 42 };
+    raw.deviceRealtime = {
+      batteryVoltage: '51.2',
+      girdFrequency: '50.04',
+      rVoltage: '232.1',
+      rCurrent: '7.8',
+    };
+
+    const snap = buildDashboardSnapshot(raw, { ...DEFAULT_CONFIG, configured: true, authMode: 'openapi', siteId: 'S1' }, okConn);
+
+    expect(snap.energyToday.pvYieldKwh).toBe(20);
+    expect(snap.energyToday.loadConsumptionKwh).toBe(15);
+    expect(snap.energyToday.gridExportKwh).toBe(8);
+    expect(snap.energyToday.gridImportKwh).toBe(3);
+    expect(snap.energyToday.selfConsumptionPct).toBe(60); // (20-8)/20
+    expect(snap.energyToday.selfSufficiencyPct).toBe(80); // (15-3)/15
+    expect(snap.powerFlow.gridDirection).toBe('exporting');
+    expect(snap.powerFlow.gridStatus).toBe('Feed-in');
+    expect(snap.battery.estimatedCapacityKwh).toBe(10.24);
+    expect(snap.acGrid.frequencyHz).toBe(50.04);
+    expect(snap.device.runningStatus).toBe('Normal');
+    expect(snap.device.commStatus).toBe('Online');
+  });
+
+  it('falls back to overview.eoutDaily and today recentSolar/recentUtility when deviceBasic is absent', () => {
+    const now = new Date();
+    const compact = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(
+      now.getDate()
+    ).padStart(2, '0')}`;
+
+    const raw = emptyRaw();
+    raw.overview = { eoutDaily: 14.2 };
+    raw.recentSolar = [{ ts: compact, ' powerGeneration ': '13.8' }];
+    raw.recentUtility = [{ ts: compact, positive: '5.1', negetive: '4.4' }];
+
+    const snap = buildDashboardSnapshot(raw, { ...DEFAULT_CONFIG, configured: true, authMode: 'openapi', siteId: 'S2' }, okConn);
+    expect(snap.energyToday.pvYieldKwh).toBe(14.2);
+    expect(snap.energyToday.gridImportKwh).toBe(5.1);
+    expect(snap.energyToday.gridExportKwh).toBe(4.4);
+  });
+});

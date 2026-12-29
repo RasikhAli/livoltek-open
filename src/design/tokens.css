@@ -1,0 +1,281 @@
+/* Livoltek Open Design Tokens — single source of truth for all raw values */
+
+:root {
+  /* Typography */
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-base: 0.9375rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.5rem;
+  --text-2xl: 2rem;
+
+  --leading-tight: 1.15;
+  --leading-snug: 1.3;
+  --leading-normal: 1.5;
+
+  /* Spacing */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  /* Radii (8px corners on app controls per design system) */
+  --radius-control: 8px;
+  --radius-inner: 10px;
+  --radius-panel: 16px;
+  --radius-pill: 999px;
+
+  /* Control Sizing */
+  --control-h: 38px;
+  --control-icon: 40px;
+  --nav-h: 58px;
+  --bottom-nav-h: 64px;
+  --container-max: 1280px;
+
+  /* Motion */
+  --dur-fast: 140ms;
+  --dur-base: 220ms;
+  --ease-snap: cubic-bezier(0.2, 0, 0, 1);
+  --ease-silk: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Z-Index Scale */
+  --z-nav: 30;
+  --z-bottom-nav: 40;
+  --z-toast: 50;
+  --z-modal: 60;
+
+  /* Dark Theme (Default — Obsidian Precision) */
+  --bg-canvas: #090b0e;
+  --bg-surface: #111419;
+  --bg-elevated: #171b22;
+  --bg-recessed: #0c0f13;
+  --bg-hover: #1d222b;
+  --bg-nav: rgba(9, 11, 14, 0.84);
+
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --border-grid: rgba(255, 255, 255, 0.06);
+
+  --ink-primary: #f1f5f9;
+  --ink-secondary: #94a3b8;
+  --ink-muted: #64748b;
+
+  --shadow-surface: 0 1px 2px rgba(0, 0, 0, 0.42), 0 8px 24px rgba(0, 0, 0, 0.28);
+  --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.65);
+  --backdrop: rgba(5, 7, 10, 0.72);
+  --spotlight-sheen: rgba(255, 255, 255, 0.045);
+
+  /* Action Accent — Blue (strictly separate from green healthy state) */
+  --accent: #3b82f6;
+  --accent-hover: #2563eb;
+  --accent-ink: #ffffff;
+  --accent-wash: rgba(59, 130, 246, 0.14);
+  --accent-border: rgba(59, 130, 246, 0.36);
+
+  /* State Colours */
+  --state-ok: #10b981;
+  --state-ok-ink: #34d399;
+  --state-ok-wash: rgba(16, 185, 129, 0.14);
+  --state-ok-border: rgba(16, 185, 129, 0.34);
+
+  --state-warn: #f59e0b;
+  --state-warn-ink: #fbbf24;
+  --state-warn-wash: rgba(245, 158, 11, 0.14);
+  --state-warn-border: rgba(245, 158, 11, 0.34);
+
+  --state-danger: #f43f5e;
+  --state-danger-ink: #fb7185;
+  --state-danger-wash: rgba(244, 63, 94, 0.14);
+  --state-danger-border: rgba(244, 63, 94, 0.36);
+
+  /* Energy Domain Tokens */
+  --energy-solar: #f59e0b;
+  --energy-solar-ink: #fbbf24;
+  --energy-solar-wash: rgba(245, 158, 11, 0.14);
+  --energy-solar-border: rgba(245, 158, 11, 0.38);
+
+  --energy-battery: #14b8a6;
+  --energy-battery-ink: #2dd4bf;
+  --energy-battery-wash: rgba(20, 184, 166, 0.14);
+  --energy-battery-border: rgba(20, 184, 166, 0.38);
+
+  --energy-load: #0ea5e9;
+  --energy-load-ink: #38bdf8;
+  --energy-load-wash: rgba(14, 165, 233, 0.14);
+  --energy-load-border: rgba(14, 165, 233, 0.38);
+
+  --energy-export: #10b981;
+  --energy-export-ink: #34d399;
+  --energy-export-wash: rgba(16, 185, 129, 0.14);
+  --energy-export-border: rgba(16, 185, 129, 0.38);
+
+  --energy-import: #f43f5e;
+  --energy-import-ink: #fb7185;
+  --energy-import-wash: rgba(244, 63, 94, 0.14);
+  --energy-import-border: rgba(244, 63, 94, 0.38);
+
+  --energy-soc: #8b5cf6;
+  --energy-soc-wash: rgba(139, 92, 246, 0.14);
+
+  --canvas-glow-a: rgba(59, 130, 246, 0.05);
+  --canvas-glow-b: rgba(20, 184, 166, 0.045);
+  --transparent: transparent;
+}
+
+:root[data-theme='light'] {
+  --bg-canvas: #f3f5f8;
+  --bg-surface: #ffffff;
+  --bg-elevated: #f8fafc;
+  --bg-recessed: #edf1f6;
+  --bg-hover: #e8eef5;
+  --bg-nav: rgba(243, 245, 248, 0.88);
+
+  --border-subtle: rgba(15, 23, 42, 0.09);
+  --border-strong: rgba(15, 23, 42, 0.18);
+  --border-grid: rgba(15, 23, 42, 0.07);
+
+  --ink-primary: #0f172a;
+  --ink-secondary: #475569;
+  --ink-muted: #64748b;
+
+  --shadow-surface: 0 1px 2px rgba(15, 23, 42, 0.05), 0 6px 20px rgba(15, 23, 42, 0.04);
+  --shadow-modal: 0 24px 60px rgba(15, 23, 42, 0.18);
+  --backdrop: rgba(15, 23, 42, 0.45);
+  --spotlight-sheen: rgba(59, 130, 246, 0.045);
+
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-ink: #ffffff;
+  --accent-wash: rgba(37, 99, 235, 0.1);
+  --accent-border: rgba(37, 99, 235, 0.3);
+
+  --state-ok: #059669;
+  --state-ok-ink: #047857;
+  --state-ok-wash: rgba(5, 150, 105, 0.1);
+  --state-ok-border: rgba(5, 150, 105, 0.28);
+
+  --state-warn: #d97706;
+  --state-warn-ink: #b45309;
+  --state-warn-wash: rgba(217, 119, 6, 0.1);
+  --state-warn-border: rgba(217, 119, 6, 0.3);
+
+  --state-danger: #e11d48;
+  --state-danger-ink: #be123c;
+  --state-danger-wash: rgba(225, 29, 72, 0.09);
+  --state-danger-border: rgba(225, 29, 72, 0.28);
+
+  --energy-solar: #d97706;
+  --energy-solar-ink: #b45309;
+  --energy-solar-wash: rgba(217, 119, 6, 0.11);
+  --energy-solar-border: rgba(217, 119, 6, 0.32);
+
+  --energy-battery: #0d9488;
+  --energy-battery-ink: #0f766e;
+  --energy-battery-wash: rgba(13, 148, 136, 0.11);
+  --energy-battery-border: rgba(13, 148, 136, 0.32);
+
+  --energy-load: #0284c7;
+  --energy-load-ink: #0369a1;
+  --energy-load-wash: rgba(2, 132, 199, 0.11);
+  --energy-load-border: rgba(2, 132, 199, 0.32);
+
+  --energy-export: #059669;
+  --energy-export-ink: #047857;
+  --energy-export-wash: rgba(5, 150, 105, 0.11);
+  --energy-export-border: rgba(5, 150, 105, 0.32);
+
+  --energy-import: #e11d48;
+  --energy-import-ink: #be123c;
+  --energy-import-wash: rgba(225, 29, 72, 0.1);
+  --energy-import-border: rgba(225, 29, 72, 0.3);
+
+  --energy-soc: #7c3aed;
+  --energy-soc-wash: rgba(124, 58, 237, 0.1);
+
+  --canvas-glow-a: rgba(37, 99, 235, 0.04);
+  --canvas-glow-b: rgba(13, 148, 136, 0.035);
+  --transparent: transparent;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) {
+    --bg-canvas: #f3f5f8;
+    --bg-surface: #ffffff;
+    --bg-elevated: #f8fafc;
+    --bg-recessed: #edf1f6;
+    --bg-hover: #e8eef5;
+    --bg-nav: rgba(243, 245, 248, 0.88);
+
+    --border-subtle: rgba(15, 23, 42, 0.09);
+    --border-strong: rgba(15, 23, 42, 0.18);
+    --border-grid: rgba(15, 23, 42, 0.07);
+
+    --ink-primary: #0f172a;
+    --ink-secondary: #475569;
+    --ink-muted: #64748b;
+
+    --shadow-surface: 0 1px 2px rgba(15, 23, 42, 0.05), 0 6px 20px rgba(15, 23, 42, 0.04);
+    --shadow-modal: 0 24px 60px rgba(15, 23, 42, 0.18);
+    --backdrop: rgba(15, 23, 42, 0.45);
+    --spotlight-sheen: rgba(59, 130, 246, 0.045);
+
+    --accent: #2563eb;
+    --accent-hover: #1d4ed8;
+    --accent-ink: #ffffff;
+    --accent-wash: rgba(37, 99, 235, 0.1);
+    --accent-border: rgba(37, 99, 235, 0.3);
+
+    --state-ok: #059669;
+    --state-ok-ink: #047857;
+    --state-ok-wash: rgba(5, 150, 105, 0.1);
+    --state-ok-border: rgba(5, 150, 105, 0.28);
+
+    --state-warn: #d97706;
+    --state-warn-ink: #b45309;
+    --state-warn-wash: rgba(217, 119, 6, 0.1);
+    --state-warn-border: rgba(217, 119, 6, 0.3);
+
+    --state-danger: #e11d48;
+    --state-danger-ink: #be123c;
+    --state-danger-wash: rgba(225, 29, 72, 0.09);
+    --state-danger-border: rgba(225, 29, 72, 0.28);
+
+    --energy-solar: #d97706;
+    --energy-solar-ink: #b45309;
+    --energy-solar-wash: rgba(217, 119, 6, 0.11);
+    --energy-solar-border: rgba(217, 119, 6, 0.32);
+
+    --energy-battery: #0d9488;
+    --energy-battery-ink: #0f766e;
+    --energy-battery-wash: rgba(13, 148, 136, 0.11);
+    --energy-battery-border: rgba(13, 148, 136, 0.32);
+
+    --energy-load: #0284c7;
+    --energy-load-ink: #0369a1;
+    --energy-load-wash: rgba(2, 132, 199, 0.11);
+    --energy-load-border: rgba(2, 132, 199, 0.32);
+
+    --energy-export: #059669;
+    --energy-export-ink: #047857;
+    --energy-export-wash: rgba(5, 150, 105, 0.11);
+    --energy-export-border: rgba(5, 150, 105, 0.32);
+
+    --energy-import: #e11d48;
+    --energy-import-ink: #be123c;
+    --energy-import-wash: rgba(225, 29, 72, 0.1);
+    --energy-import-border: rgba(225, 29, 72, 0.3);
+
+    --energy-soc: #7c3aed;
+    --energy-soc-wash: rgba(124, 58, 237, 0.1);
+
+    --canvas-glow-a: rgba(37, 99, 235, 0.04);
+    --canvas-glow-b: rgba(13, 148, 136, 0.035);
+    --transparent: transparent;
+  }
+}
