@@ -23,8 +23,21 @@ const PORT = Number(process.env.PORT) || 3456;
 const HOST = '0.0.0.0';
 
 const app = express();
+const STARTED_AT_MS = Date.now();
+app.disable('x-powered-by');
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  next();
+});
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '128kb' }));
+app.use('/api', (_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  next();
+});
 
 let currentConfig = loadConfig();
 const poller = new LivoltekPoller(currentConfig);
@@ -33,6 +46,8 @@ app.get('/api/health', (_req, res) => {
   const snapshot = poller.getSnapshot();
   res.json({
     ok: true,
+    version: '2.0.0',
+    uptimeSec: Math.round((Date.now() - STARTED_AT_MS) / 1000),
     configured: snapshot.configured,
     mode: snapshot.mode,
     status: snapshot.connection.status,
@@ -218,6 +233,76 @@ app.get('/api/dashboard', (_req, res) => {
   res.json(poller.getSnapshot());
 });
 
+app.get('/api/history', async (req, res) => {
+  try {
+    const range = String(req.query.range || 'today');
+    const data = await poller.getHistoryRange(range);
+    res.json({ ok: true, ...data });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'History fetch failed' });
+  }
+});
+
+app.get('/api/outages', (_req, res) => {
+  res.json({ ok: true, outages: poller.getOutages() });
+});
+
+app.get('/api/alerts', (_req, res) => {
+  res.json({ ok: true, alerts: poller.getAlerts() });
+});
+
+app.post('/api/alerts/test', async (_req, res) => {
+  try {
+    const event = await poller.sendTestAlert();
+    res.json({ ok: true, event });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Test alert failed' });
+  }
+});
+
+app.get('/api/storage/stats', (_req, res) => {
+  res.json({ ok: true, stats: poller.getStorageStats() });
+});
+
+function csvSafe(val: unknown): string {
+  const s = String(val ?? '').replace(/[\r\n]+/g, ' ');
+  const neutralized = /^[=+\-@\t]/.test(s) ? `'${s}` : s;
+  if (/[",\r\n]/.test(neutralized)) {
+    return `"${neutralized.replace(/"/g, '""')}"`;
+  }
+  return neutralized;
+}
+
+app.get('/api/export/csv', (_req, res) => {
+  const snap = poller.getSnapshot();
+  const safeSite = snap.site.name.replace(/[\r\n]+/g, ' ');
+  const safeModel = snap.device.model.replace(/[\r\n]+/g, ' ');
+  const lines: string[] = [
+    '# Livoltek Open Telemetry Export',
+    `# Site: ${safeSite} | Model: ${safeModel}`,
+    '',
+    'Section,TimestampOrDate,PV_kW_or_kWh,Load_kW_or_kWh,Grid_kW_or_Import_kWh,Battery_kW_or_Export_kWh,SoC_Pct',
+  ];
+  for (const pt of snap.powerCurve) {
+    lines.push(
+      ['PowerCurve', new Date(pt.ts).toISOString(), pt.pvKw, pt.loadKw, pt.gridKw, pt.batteryKw, pt.socPct ?? '']
+        .map((c, idx) => (idx <= 1 ? csvSafe(c) : String(c)))
+        .join(',')
+    );
+  }
+  for (const d of snap.dailyHistory) {
+    lines.push(
+      ['DailyEnergy', d.date, d.pvYieldKwh ?? '', '', d.gridImportKwh ?? '', d.gridExportKwh ?? '', '']
+        .map((c, idx) => (idx <= 1 ? csvSafe(c) : String(c)))
+        .join(',')
+    );
+  }
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="livoltek-telemetry.csv"');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.send(lines.join('\r\n'));
+});
+
 app.get('/api/stream', (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
@@ -255,7 +340,20 @@ app.post('/api/refresh', async (_req, res) => {
 // Serve production frontend bundle if available
 const distDir = path.resolve(process.cwd(), 'dist');
 if (fs.existsSync(path.join(distDir, 'index.html'))) {
-  app.use(express.static(distDir));
+  app.use(
+    '/assets',
+    express.static(path.join(distDir, 'assets'), {
+      maxAge: '1y',
+      immutable: true,
+    })
+  );
+  app.use(
+    '/models',
+    express.static(path.join(distDir, 'models'), {
+      maxAge: '1h',
+    })
+  );
+  app.use(express.static(distDir, { maxAge: 0 }));
   app.get('*', (req, res, next) => {
     if (req.path.startsWith('/api/')) {
       next();

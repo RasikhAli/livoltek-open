@@ -19,6 +19,7 @@ type NodeId = 'pv' | 'grid' | 'load' | 'battery';
 interface HeroTopologyProps {
   snapshot: DashboardSnapshot;
   onJumpToAlarms: () => void;
+  embedded?: boolean;
 }
 
 function flowSpeedSec(kw: number): string {
@@ -28,7 +29,7 @@ function flowSpeedSec(kw: number): string {
   return '1.9s';
 }
 
-export function HeroTopology({ snapshot, onJumpToAlarms }: HeroTopologyProps) {
+export function HeroTopology({ snapshot, onJumpToAlarms, embedded = false }: HeroTopologyProps) {
   const { powerFlow, energyToday, energyTotals, battery, pvStrings, acGrid, eps, device, alarms } =
     snapshot;
 
@@ -43,11 +44,13 @@ export function HeroTopology({ snapshot, onJumpToAlarms }: HeroTopologyProps) {
 
   const [selected, setSelected] = useState<NodeId>(defaultNode);
 
-  const pvActive = powerFlow.pvKw > 0.002;
-  const gridActive = powerFlow.gridKw > 0.005 && powerFlow.gridDirection !== 'idle';
+  const pvActive = powerFlow.pvKw >= 0.015;
+  const pvResidual = powerFlow.pvKw > 0 && powerFlow.pvKw < 0.015;
+  const gridActive = powerFlow.gridKw >= 0.015 && powerFlow.gridDirection !== 'idle';
   const gridExporting = powerFlow.gridDirection === 'exporting';
-  const loadActive = powerFlow.loadKw > 0.005;
-  const batActive = powerFlow.batteryKw > 0.005 && powerFlow.batteryDirection !== 'idle';
+  const loadActive = powerFlow.loadKw >= 0.015;
+  const loadShowVa = !loadActive && eps.apparentPowerVa !== null && eps.apparentPowerVa > 0;
+  const batActive = powerFlow.batteryKw >= 0.015 && powerFlow.batteryDirection !== 'idle';
   const batCharging = powerFlow.batteryDirection === 'charging';
 
   const pvParts = fmtPowerParts(powerFlow.pvKw);
@@ -56,6 +59,7 @@ export function HeroTopology({ snapshot, onJumpToAlarms }: HeroTopologyProps) {
   const batParts = fmtPowerParts(powerFlow.batteryKw);
 
   const soc = battery.socPct ?? powerFlow.batterySoc ?? 0;
+  const activeCutoff = battery.limits?.activeCutoffSocPct ?? 10;
   const ringR = 23;
   const ringC = 2 * Math.PI * ringR;
   const ringOffset = ringC * (1 - Math.max(0, Math.min(100, soc)) / 100);
@@ -87,7 +91,7 @@ export function HeroTopology({ snapshot, onJumpToAlarms }: HeroTopologyProps) {
       ? `Full in ${fmtDuration(battery.timeToFullMin)}`
       : null
     : batActive && fmtDuration(battery.timeToEmptyMin)
-      ? `Empty in ${fmtDuration(battery.timeToEmptyMin)}`
+      ? `Cutoff (${activeCutoff}%) in ${fmtDuration(battery.timeToEmptyMin)}`
       : null;
 
   const inspector = (() => {
@@ -151,7 +155,7 @@ export function HeroTopology({ snapshot, onJumpToAlarms }: HeroTopologyProps) {
         metrics: [
           { label: 'State of Charge', val: powerFlow.batterySoc !== null ? `${Math.round(soc)}%` : '—' },
           { label: 'Voltage / Current', val: `${fmtNum(battery.voltageV, 1)} V · ${fmtNum(battery.currentA, 1)} A` },
-          { label: 'Chemistry', val: battery.batteryType || 'Lithium' },
+          { label: 'Active Cutoff', val: battery.limits?.activeCutoffLabel || `${activeCutoff}%` },
           {
             label: 'Charged / Discharged',
             val: `${fmtNum(energyToday.batteryChargeKwh, 1)} / ${fmtNum(energyToday.batteryDischargeKwh, 1)} kWh`,
@@ -196,7 +200,7 @@ export function HeroTopology({ snapshot, onJumpToAlarms }: HeroTopologyProps) {
   };
 
   return (
-    <div className="hero-grid">
+    <div className={embedded ? '' : 'hero-grid'}>
       {/* LEFT: INTERACTIVE CURVED TOPOLOGY */}
       <SpotlightSurface aria-label="Live energy topology">
         <div className="panel__head">
@@ -321,7 +325,7 @@ export function HeroTopology({ snapshot, onJumpToAlarms }: HeroTopologyProps) {
                 fontSize="10"
                 fontWeight="500"
               >
-                {device.commStatus}
+                {device.runningStatus}
               </text>
             </g>
 
@@ -379,7 +383,7 @@ export function HeroTopology({ snapshot, onJumpToAlarms }: HeroTopologyProps) {
                 fontSize="11"
                 fontWeight="500"
               >
-                {powerFlow.pvStatus}
+                {pvResidual ? 'Residual DC' : powerFlow.pvStatus}
               </text>
             </g>
 
@@ -504,9 +508,9 @@ export function HeroTopology({ snapshot, onJumpToAlarms }: HeroTopologyProps) {
                 {isOffGrid ? 'EPS LOAD' : 'HOME LOAD'}
               </text>
               <text x="62" y="59" fill="var(--ink-primary)" fontSize="24" fontWeight="700" className="tabular">
-                {loadParts.value}
+                {loadShowVa ? eps.apparentPowerVa : loadParts.value}
                 <tspan fontSize="12.5" fill="var(--ink-muted)" dx="4">
-                  {loadParts.unit}
+                  {loadShowVa ? 'VA' : loadParts.unit}
                 </tspan>
               </text>
               <text
@@ -551,9 +555,9 @@ export function HeroTopology({ snapshot, onJumpToAlarms }: HeroTopologyProps) {
                     r={ringR}
                     fill="none"
                     stroke={
-                      soc <= 15
+                      soc <= activeCutoff + 3
                         ? 'var(--state-danger)'
-                        : soc <= 30
+                        : soc <= activeCutoff + 10
                           ? 'var(--state-warn)'
                           : 'var(--energy-battery)'
                     }
@@ -619,6 +623,7 @@ export function HeroTopology({ snapshot, onJumpToAlarms }: HeroTopologyProps) {
       </SpotlightSurface>
 
       {/* RIGHT: UNIFIED TODAY'S ENERGY LEDGER */}
+      {!embedded && (
       <section className="panel" aria-label="Today's Energy Summary" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
         <div className="panel__head" style={{ marginBottom: 0 }}>
           <div>
@@ -755,6 +760,7 @@ export function HeroTopology({ snapshot, onJumpToAlarms }: HeroTopologyProps) {
           </button>
         )}
       </section>
+      )}
     </div>
   );
 }

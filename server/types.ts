@@ -1,6 +1,86 @@
 export type ServerRegion = 'international' | 'european' | 'custom';
 export type AuthMode = 'portal' | 'openapi';
 
+export interface TariffConfig {
+  enabled: boolean;
+  currency: string;
+  importRate: number;
+  exportRate: number;
+  netMetering: boolean;
+  peakEnabled: boolean;
+  peakRate: number;
+  peakStartHour: number;
+  peakEndHour: number;
+  dailySolarGoalKwh?: number;
+  fixedCharge?: number;
+  taxPct?: number;
+  billingCycleDay?: number;
+}
+
+export interface AlertConfig {
+  browserNotifications: boolean;
+  webhookUrl: string;
+  notifyOnOutage: boolean;
+  notifyOnLowBattery: boolean;
+  notifyOnFault: boolean;
+  notifyOnStale: boolean;
+  lowBatteryPct: number;
+  cooldownMin: number;
+}
+
+export interface WeatherConfig {
+  enabled: boolean;
+  latitude?: number;
+  longitude?: number;
+  locationLabel?: string;
+}
+
+export interface ArrayConfig {
+  panelCount?: number;
+  installedKwp?: number;
+}
+
+export interface OutageEvent {
+  id?: number;
+  startedAt: number;
+  endedAt: number | null;
+  durationSec: number;
+  minSocPct: number | null;
+  maxLoadKw: number | null;
+  active: boolean;
+}
+
+export interface AlertEvent {
+  id: string;
+  kind: 'outage_start' | 'outage_end' | 'low_battery' | 'fault_alarm' | 'stale_data' | 'test';
+  severity: 'critical' | 'warning' | 'info' | 'ok';
+  title: string;
+  body: string;
+  ts: number;
+  webhookSent?: boolean;
+}
+
+export interface WeatherSnapshot {
+  temperatureC: number | null;
+  cloudCoverPct: number | null;
+  irradianceWm2: number | null;
+  weatherCode: number | null;
+  condition: string;
+  fetchedAt: number;
+  locationLabel: string | null;
+}
+
+export interface StorageStats {
+  backend: 'sqlite' | 'json';
+  sampleCount: number;
+  dailyCount: number;
+  outageCount: number;
+  alertCount: number;
+  oldestDate: string | null;
+  newestDate: string | null;
+  retentionDays: number;
+}
+
 export interface AppConfig {
   configured: boolean;
   authMode: AuthMode;
@@ -28,10 +108,19 @@ export interface AppConfig {
   pollIntervalSec: number;
   batteryCapacityKwh?: number;
   batteryReserveSoc?: number;
+  tariff: TariffConfig;
+  alerts: AlertConfig;
+  weather: WeatherConfig;
+  solarArray: ArrayConfig;
 }
 
-export interface SaveConfigInput extends Partial<AppConfig> {
+export interface SaveConfigInput extends Partial<Omit<AppConfig, 'tariff' | 'alerts' | 'weather' | 'solarArray'>> {
   portalPassword?: string;
+  clearWebhook?: boolean;
+  tariff?: Partial<TariffConfig>;
+  alerts?: Partial<AlertConfig>;
+  weather?: Partial<WeatherConfig>;
+  solarArray?: Partial<ArrayConfig>;
 }
 
 export interface PublicConfig {
@@ -57,6 +146,13 @@ export interface PublicConfig {
   pollIntervalSec: number;
   batteryCapacityKwh?: number;
   batteryReserveSoc?: number;
+  tariff: TariffConfig;
+  alerts: Omit<AlertConfig, 'webhookUrl'> & {
+    hasWebhook: boolean;
+    webhookHostMasked: string;
+  };
+  weather: WeatherConfig;
+  solarArray: ArrayConfig;
 }
 
 export type ConnectionStatus = 'connected' | 'degraded' | 'disconnected' | 'unconfigured';
@@ -114,6 +210,29 @@ export interface AlarmRecord {
   event: string;
 }
 
+export interface BatteryLimits {
+  source: 'inverter' | 'config';
+  mainsDischargeMinSocPct: number | null; // stops discharging on-grid at this %
+  mainsRecoverySocPct: number | null; // resumes discharging on-grid at this %
+  offGridOp1MinSocPct: number | null; // secondary/OP1 load cutoff off-grid (%)
+  offGridMinSocPct: number | null; // hard off-grid discharge cutoff (%)
+  mainsLowVoltageV: number | null;
+  mainsRecoveryVoltageV: number | null;
+  offGridLowVoltageV: number | null;
+  offGridOp1LowVoltageV: number | null;
+  overvoltageV: number | null;
+  maxChargeVoltageV: number | null;
+  floatChargeVoltageV: number | null;
+  eqChargeVoltageV: number | null;
+  maxChargeCurrentA: number | null;
+  maxMainsChargeCurrentA: number | null;
+  ratedBatteryCount: number | null;
+  outputPriorityRaw: string | null;
+  chargingPriorityRaw: string | null;
+  activeCutoffSocPct: number; // effective cutoff right now (off-grid vs on-grid)
+  activeCutoffLabel: string;
+}
+
 export interface DashboardSnapshot {
   configured: boolean;
   mode: 'portal' | 'openapi' | 'unconfigured';
@@ -139,9 +258,12 @@ export interface DashboardSnapshot {
     bmsVersion: string | null;
     wifiVersion: string | null;
     inverterTempC: number | null;
+    busVoltageV: number | null;
+    wifiSignalPct: number | null;
     runningStatus: string;
     commStatus: string;
     workMode: string | null;
+    ratedPowerKw: number | null;
     updatedAt: number | null;
   };
   powerFlow: {
@@ -152,6 +274,8 @@ export interface DashboardSnapshot {
     gridDirection: 'importing' | 'exporting' | 'idle';
     loadKw: number;
     loadStatus: string;
+    loadVoltageV: number | null;
+    loadCurrentA: number | null;
     batteryKw: number;
     batteryStatus: string;
     batteryDirection: 'charging' | 'discharging' | 'idle';
@@ -186,6 +310,7 @@ export interface DashboardSnapshot {
     currentA: number | null;
     bmsCapacityAh: number | null;
     estimatedCapacityKwh: number | null;
+    capacitySource?: 'user' | 'portal' | 'bms' | 'none';
     cycleCount: number | null;
     batteryType: string | null;
     batterySn: string | null;
@@ -195,6 +320,7 @@ export interface DashboardSnapshot {
     cellMinV: number | null;
     timeToFullMin: number | null;
     timeToEmptyMin: number | null;
+    limits: BatteryLimits;
   };
   pvStrings: PvStringMetric[];
   acGrid: {
@@ -208,6 +334,7 @@ export interface DashboardSnapshot {
     currentA: number | null;
     frequencyHz: number | null;
     activePowerKw: number | null;
+    apparentPowerVa: number | null;
   };
   powerCurve: PowerCurvePoint[];
   dailyHistory: DailyHistoryPoint[];
@@ -215,6 +342,10 @@ export interface DashboardSnapshot {
     total: number;
     records: AlarmRecord[];
   };
+  outages?: OutageEvent[];
+  recentAlerts?: AlertEvent[];
+  weather?: WeatherSnapshot | null;
+  storage?: StorageStats;
 }
 
 export interface DiscoveredDevice {

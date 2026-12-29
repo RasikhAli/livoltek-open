@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_CONFIG } from '../server/configStore';
 import {
   buildDashboardSnapshot,
+  parseBatteryLimits,
   parsePvStrings,
   resolveBatteryDirection,
   resolveBatterySoc,
@@ -175,5 +176,50 @@ describe('buildDashboardSnapshot energy today fallbacks & metrics', () => {
     expect(snap.energyToday.pvYieldKwh).toBe(14.2);
     expect(snap.energyToday.gridImportKwh).toBe(5.1);
     expect(snap.energyToday.gridExportKwh).toBe(4.4);
+  });
+});
+
+describe('parseBatteryLimits', () => {
+  const sampleParams = {
+    dischargeSOCProtectionPointInMainsMode: { value: '50', factor: '1.0' },
+    dischargeSOCRecoveryPointInMainsMode: { value: '90', factor: '1.0' },
+    dischargeOP1SocProtectionPointOffGridMode: { value: '22', factor: '1.0' },
+    dischargeSOCProtectionPointInOffGridMode: { value: '20', factor: '1.0' },
+    batteryLowVoltageProtectionPointInMainsMode: { value: '51.5', factor: '0.1' },
+    batteryDischargeRecoveryPointInMainsMode: { value: '53.5', factor: '0.1' },
+    batteryLowVoltageProtectionPointInOffGridMode: { value: '42.0', factor: '0.1' },
+    batteryLowOP1ProtectionPointOffGridMode: { value: '440', factor: '1.0' },
+    batteryOvervoltageProtectionPoint: { value: '63.0', factor: '0.1' },
+    maxChargingVoltage: { value: '56.4', factor: '0.1' },
+    floatingChargingVoltage: { value: '54.0', factor: '0.1' },
+    eqChargingVoltage: { value: '57.0', factor: '0.1' },
+    maximumChargingCurrent: { value: '40.0', factor: '0.1' },
+    maximumMainsChargingCurrent: { value: '30.0', factor: '0.1' },
+    ratedBatteryCount: { value: '4', factor: '1.0' },
+  };
+
+  it('selects off-grid cutoff when running off-grid and scales 440 -> 44.0V', () => {
+    const limits = parseBatteryLimits(sampleParams, 10, true);
+    expect(limits.source).toBe('inverter');
+    expect(limits.activeCutoffSocPct).toBe(20);
+    expect(limits.offGridOp1MinSocPct).toBe(22);
+    expect(limits.offGridOp1LowVoltageV).toBe(44.0);
+    expect(limits.offGridLowVoltageV).toBe(42.0);
+    expect(limits.mainsDischargeMinSocPct).toBe(50);
+    expect(limits.mainsRecoverySocPct).toBe(90);
+    expect(limits.ratedBatteryCount).toBe(4);
+  });
+
+  it('selects on-grid mains cutoff when grid is present', () => {
+    const limits = parseBatteryLimits(sampleParams, 10, false);
+    expect(limits.source).toBe('inverter');
+    expect(limits.activeCutoffSocPct).toBe(50);
+    expect(limits.activeCutoffLabel).toContain('50%');
+  });
+
+  it('falls back to config reserve when inverter parameters are absent', () => {
+    const limits = parseBatteryLimits(null, 15, false);
+    expect(limits.source).toBe('config');
+    expect(limits.activeCutoffSocPct).toBe(15);
   });
 });

@@ -1,7 +1,10 @@
 import type {
+  AlertEvent,
+  DailyHistoryPoint,
   DashboardSnapshot,
   DiscoveredPortalDevice,
   DiscoveredSite,
+  PowerCurvePoint,
   PublicConfig,
   SaveConfigInput,
   ServerRegion,
@@ -113,4 +116,33 @@ export async function disconnectApi(): Promise<{
     config: PublicConfig;
     snapshot: DashboardSnapshot;
   };
+}
+
+export async function fetchHistoryRange(
+  range: 'today' | 'yesterday' | '7d' | '30d' | '90d' | '1y'
+): Promise<{
+  ok: boolean;
+  range: string;
+  points: PowerCurvePoint[];
+  dailyHistory: DailyHistoryPoint[];
+  hasData: boolean;
+}> {
+  const res = await fetch(`/api/history?range=${encodeURIComponent(range)}`);
+  if (!res.ok) throw new Error(`History failed (HTTP ${res.status})`);
+  return (await res.json()) as {
+    ok: boolean;
+    range: string;
+    points: PowerCurvePoint[];
+    dailyHistory: DailyHistoryPoint[];
+    hasData: boolean;
+  };
+}
+
+export async function sendTestAlertApi(): Promise<{
+  ok: boolean;
+  event?: AlertEvent;
+  error?: string;
+}> {
+  const res = await fetch('/api/alerts/test', { method: 'POST' });
+  return (await res.json()) as { ok: boolean; event?: AlertEvent; error?: string };
 }

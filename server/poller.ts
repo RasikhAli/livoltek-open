@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { AlertEngine } from './alertEngine';
 import { saveConfig } from './configStore';
+import { HistoryStore } from './historyStore';
 import { LivoltekClient, resolveServerUrl } from './livoltekClient';
 import {
   buildDashboardSnapshot,
@@ -11,16 +13,22 @@ import {
   localDateKey,
   parsePortalDaySample,
   type IntegratedPortalEnergy,
+  type RawDeviceParameters,
 } from './normalizer';
 import { LivoltekPortalClient, resolvePortalUrl } from './portalClient';
 import type {
+  AlertEvent,
   AppConfig,
   ConnectionState,
   DailyHistoryPoint,
   DashboardSnapshot,
+  OutageEvent,
   PowerCurvePoint,
   RawLivoltekBundle,
+  StorageStats,
+  WeatherSnapshot,
 } from './types';
+import { WeatherService } from './weatherService';
 
 const BACKOFF_MS = [15_000, 30_000, 60_000, 120_000];
 const SLOW_REFRESH_MS = 5 * 60_000;
@@ -67,10 +75,14 @@ export class LivoltekPoller {
   private config: AppConfig;
   private openApiClient: LivoltekClient | null = null;
   private portalClient: LivoltekPortalClient | null = null;
+  private historyStore = new HistoryStore();
+  private alertEngine = new AlertEngine();
+  private weatherService = new WeatherService();
 
   private raw: RawLivoltekBundle = emptyBundle();
   private portalInfo: Record<string, unknown> | null = null;
   private portalAlarms: Record<string, unknown>[] | null = null;
+  private portalParams: RawDeviceParameters | null = null;
   private portalTodayIntegrated: IntegratedPortalEnergy | null = null;
   private portalHistory: PortalHistoryStore = emptyHistory('');
 
@@ -79,6 +91,7 @@ export class LivoltekPoller {
   private lastSlowPollAt = 0;
   private lastDaySampleAt = 0;
   private lastWeekSampleAt = 0;
+  private yesterdayCache: { date: string; fetchedAt: number; points: PowerCurvePoint[]; daily: DailyHistoryPoint | null } | null = null;
   private consecutiveFailures = 0;
   private connection: ConnectionState;
   private listeners = new Set<(snapshot: DashboardSnapshot) => void>();
@@ -156,31 +169,52 @@ export class LivoltekPoller {
     }
   }
 
+  private activeDeviceKey(): string {
+    return this.config.portalDeviceId || this.config.deviceId || this.config.deviceSn || '';
+  }
+
   private loadPortalHistory(): void {
     const devId = this.config.portalDeviceId || '';
     if (!devId) {
       this.portalHistory = emptyHistory('');
       return;
     }
+    const today = localDateKey(new Date());
     try {
-      if (!fs.existsSync(PORTAL_HISTORY_PATH)) {
+      if (fs.existsSync(PORTAL_HISTORY_PATH)) {
+        const parsed = JSON.parse(fs.readFileSync(PORTAL_HISTORY_PATH, 'utf8')) as PortalHistoryStore;
+        if (parsed.deviceId === devId) {
+          this.portalHistory = {
+            deviceId: devId,
+            date: today,
+            powerCurve: parsed.date === today && Array.isArray(parsed.powerCurve) ? parsed.powerCurve : [],
+            dailyHistory: Array.isArray(parsed.dailyHistory) ? parsed.dailyHistory.slice(-365) : [],
+          };
+          // One-time seed migration into SQLite store (never deletes existing JSON history)
+          if (this.portalHistory.powerCurve.length > 0) {
+            this.historyStore.upsertPowerSamplesBatch(devId, this.portalHistory.powerCurve);
+          }
+          for (const d of this.portalHistory.dailyHistory) {
+            this.historyStore.upsertDailyEnergy(devId, d);
+          }
+        } else {
+          this.portalHistory = emptyHistory(devId);
+        }
+      } else {
         this.portalHistory = emptyHistory(devId);
-        return;
       }
-      const parsed = JSON.parse(fs.readFileSync(PORTAL_HISTORY_PATH, 'utf8')) as PortalHistoryStore;
-      if (parsed.deviceId !== devId) {
-        this.portalHistory = emptyHistory(devId);
-        return;
-      }
-      const today = localDateKey(new Date());
-      this.portalHistory = {
-        deviceId: devId,
-        date: today,
-        powerCurve: parsed.date === today && Array.isArray(parsed.powerCurve) ? parsed.powerCurve : [],
-        dailyHistory: Array.isArray(parsed.dailyHistory) ? parsed.dailyHistory.slice(-30) : [],
-      };
     } catch {
       this.portalHistory = emptyHistory(devId);
+    }
+
+    // Hydrate multi-day history and today's curve from SQLite if richer
+    const sqlDaily = this.historyStore.getDailyHistory(devId, 365);
+    if (sqlDaily.length > this.portalHistory.dailyHistory.length) {
+      this.portalHistory.dailyHistory = sqlDaily;
+    }
+    const sqlToday = this.historyStore.getPowerCurveForDate(devId, today);
+    if (sqlToday.length > this.portalHistory.powerCurve.length) {
+      this.portalHistory.powerCurve = sqlToday;
     }
   }
 
@@ -201,9 +235,11 @@ export class LivoltekPoller {
       this.portalHistory.dailyHistory.push(entry);
     }
     this.portalHistory.dailyHistory.sort((a, b) => a.date.localeCompare(b.date));
-    if (this.portalHistory.dailyHistory.length > 30) {
-      this.portalHistory.dailyHistory.splice(0, this.portalHistory.dailyHistory.length - 30);
+    if (this.portalHistory.dailyHistory.length > 365) {
+      this.portalHistory.dailyHistory.splice(0, this.portalHistory.dailyHistory.length - 365);
     }
+    const devId = this.activeDeviceKey();
+    if (devId) this.historyStore.upsertDailyEnergy(devId, entry);
   }
 
   private recordPortalLivePoint(snap: DashboardSnapshot): void {
@@ -257,7 +293,40 @@ export class LivoltekPoller {
       gridExportKwh: snap.energyToday.gridExportKwh,
     });
 
+    this.historyStore.upsertPowerSample(devId, pt);
     this.savePortalHistory();
+  }
+
+  private async postSnapshotSideEffects(snap: DashboardSnapshot, nowMs: number): Promise<void> {
+    const devId = this.activeDeviceKey();
+    if (!devId) return;
+
+    const isOffGrid = snap.device.runningStatus.toLowerCase().includes('off-grid');
+    const outage = this.historyStore.recordOutageState(
+      devId,
+      nowMs,
+      isOffGrid,
+      snap.battery.socPct,
+      snap.powerFlow.loadKw
+    );
+
+    try {
+      const alerts = await this.alertEngine.evaluate(
+        snap,
+        this.config.alerts,
+        outage.transitioned,
+        nowMs
+      );
+      for (const a of alerts) {
+        this.historyStore.recordAlert(devId, a);
+      }
+    } catch {
+      // Non-fatal
+    }
+
+    if (this.config.weather.enabled) {
+      void this.weatherService.getWeather(this.config.weather, nowMs);
+    }
   }
 
   private clearTimer(): void {
@@ -282,10 +351,16 @@ export class LivoltekPoller {
 
   async reconfigure(newConfig: AppConfig): Promise<void> {
     this.clearTimer();
+    const prevKey = this.activeDeviceKey();
     this.config = newConfig;
+    this.weatherService.invalidate();
+    if (prevKey !== this.activeDeviceKey()) {
+      this.alertEngine.reset();
+    }
     this.raw = emptyBundle();
     this.portalInfo = null;
     this.portalAlarms = null;
+    this.portalParams = null;
     this.portalTodayIntegrated = null;
     this.lastSlowPollAt = 0;
     this.lastDaySampleAt = 0;
@@ -314,18 +389,53 @@ export class LivoltekPoller {
     if (!this.config.configured) {
       return buildUnconfiguredSnapshot(this.connection);
     }
-    if (this.config.authMode === 'portal') {
-      return buildPortalSnapshot(
-        this.portalInfo,
-        this.portalAlarms,
-        this.portalHistory.powerCurve,
-        this.portalHistory.dailyHistory,
-        this.config,
-        { ...this.connection },
-        this.portalTodayIntegrated
-      );
-    }
-    return buildDashboardSnapshot(this.raw, this.config, { ...this.connection });
+    const devId = this.activeDeviceKey();
+    const base =
+      this.config.authMode === 'portal'
+        ? buildPortalSnapshot(
+            this.portalInfo,
+            this.portalAlarms,
+            this.portalHistory.powerCurve,
+            this.portalHistory.dailyHistory,
+            this.config,
+            { ...this.connection },
+            this.portalTodayIntegrated,
+            this.portalParams
+          )
+        : buildDashboardSnapshot(this.raw, this.config, { ...this.connection });
+
+    return {
+      ...base,
+      outages: this.historyStore.getOutages(devId, 30),
+      recentAlerts: this.historyStore.getAlerts(devId, 30),
+      weather: this.config.weather.enabled ? this.weatherService.getCached() : null,
+      storage: this.historyStore.getStats(devId),
+    };
+  }
+
+  getOutages(): OutageEvent[] {
+    return this.historyStore.getOutages(this.activeDeviceKey(), 100);
+  }
+
+  getAlerts(): AlertEvent[] {
+    return this.historyStore.getAlerts(this.activeDeviceKey(), 100);
+  }
+
+  getStorageStats(): StorageStats {
+    return this.historyStore.getStats(this.activeDeviceKey());
+  }
+
+  async sendTestAlert(): Promise<AlertEvent> {
+    const snap = this.getSnapshot();
+    const ev = await this.alertEngine.sendTest(this.config.alerts, snap.site.name);
+    const devId = this.activeDeviceKey();
+    if (devId) this.historyStore.recordAlert(devId, ev);
+    this.emitSnapshot();
+    return ev;
+  }
+
+  getWeather(): WeatherSnapshot | null {
+    return this.config.weather.enabled ? this.weatherService.getCached() : null;
   }
 
   private async poll(forceSlow: boolean): Promise<void> {
@@ -348,7 +458,7 @@ export class LivoltekPoller {
     const includeDaySample = forceSlow || now - this.lastDaySampleAt >= DAY_SAMPLE_REFRESH_MS;
     const includeWeekSample = forceSlow || now - this.lastWeekSampleAt >= WEEK_SAMPLE_REFRESH_MS;
 
-    const tasks: Array<{ key: 'info' | 'alarms' | 'daySample'; promise: Promise<unknown> }> = [
+    const tasks: Array<{ key: 'info' | 'alarms' | 'daySample' | 'params'; promise: Promise<unknown> }> = [
       {
         key: 'info',
         promise: this.portalClient.getEnergyStorageInfo(
@@ -359,6 +469,16 @@ export class LivoltekPoller {
     ];
 
     let stationId = this.config.portalStationId || this.config.siteId;
+
+    if (includeSlow && this.config.portalDeviceId) {
+      tasks.push({
+        key: 'params',
+        promise: this.portalClient.getDeviceParameters(
+          this.config.portalDeviceId,
+          this.config.deviceSn
+        ),
+      });
+    }
 
     if (includeSlow && this.config.deviceSn) {
       tasks.push({
@@ -393,12 +513,17 @@ export class LivoltekPoller {
           }
         } else if (t.key === 'alarms' && Array.isArray(r.value)) {
           this.portalAlarms = r.value as Record<string, unknown>[];
+        } else if (t.key === 'params' && r.value && typeof r.value === 'object') {
+          this.portalParams = r.value as RawDeviceParameters;
         } else if (t.key === 'daySample' && Array.isArray(r.value)) {
           const parsed = parsePortalDaySample(r.value, now, true);
           if (parsed.energy.hasRealData && parsed.points.length > 0) {
             this.portalHistory.date = todayStr;
             this.portalHistory.powerCurve = parsed.points;
             this.portalTodayIntegrated = parsed.energy;
+            if (this.config.portalDeviceId) {
+              this.historyStore.upsertPowerSamplesBatch(this.config.portalDeviceId, parsed.points);
+            }
           }
           this.lastDaySampleAt = now;
         }
@@ -464,17 +589,18 @@ export class LivoltekPoller {
       this.connection.error = errors.length > 0 ? errors[0] : null;
       this.connection.status = okCount === tasks.length ? 'connected' : 'degraded';
       if (this.portalInfo) {
-        this.recordPortalLivePoint(
-          buildPortalSnapshot(
-            this.portalInfo,
-            this.portalAlarms,
-            this.portalHistory.powerCurve,
-            this.portalHistory.dailyHistory,
-            this.config,
-            { ...this.connection },
-            this.portalTodayIntegrated
-          )
+        const snap = buildPortalSnapshot(
+          this.portalInfo,
+          this.portalAlarms,
+          this.portalHistory.powerCurve,
+          this.portalHistory.dailyHistory,
+          this.config,
+          { ...this.connection },
+          this.portalTodayIntegrated,
+          this.portalParams
         );
+        this.recordPortalLivePoint(snap);
+        await this.postSnapshotSideEffects(snap, Date.now());
       }
       this.scheduleNext(this.config.pollIntervalSec * 1000);
     } else {
@@ -559,6 +685,7 @@ export class LivoltekPoller {
       this.connection.lastSuccessAt = Date.now();
       this.connection.error = errors.length > 0 ? errors[0] : null;
       this.connection.status = okCount === tasks.length ? 'connected' : 'degraded';
+      await this.postSnapshotSideEffects(this.getSnapshot(), Date.now());
       this.scheduleNext(this.config.pollIntervalSec * 1000);
     } else {
       this.consecutiveFailures++;
@@ -574,5 +701,80 @@ export class LivoltekPoller {
 
   stop(): void {
     this.clearTimer();
+    this.historyStore.close();
+  }
+
+  async getHistoryRange(range: string): Promise<{
+    range: string;
+    points: PowerCurvePoint[];
+    dailyHistory: DailyHistoryPoint[];
+    hasData: boolean;
+  }> {
+    const snap = this.getSnapshot();
+    const now = Date.now();
+
+    if (range === 'yesterday') {
+      const yDate = localDateKey(new Date(now - 86_400_000));
+      if (this.portalClient && (this.config.portalStationId || this.config.siteId)) {
+        if (!this.yesterdayCache || this.yesterdayCache.date !== yDate || now - this.yesterdayCache.fetchedAt > 15 * 60_000) {
+          try {
+            const stId = this.config.portalStationId || this.config.siteId;
+            const series = await this.portalClient.getStationDaySample(stId, yDate);
+            const parsed = parsePortalDaySample(series, now, false);
+            this.yesterdayCache = {
+              date: yDate,
+              fetchedAt: now,
+              points: parsed.energy.hasRealData ? parsed.points : [],
+              daily: parsed.energy.hasRealData
+                ? {
+                    date: yDate,
+                    label: formatShortDate(yDate),
+                    pvYieldKwh: parsed.energy.pvYieldKwh,
+                    gridImportKwh: parsed.energy.gridImportKwh,
+                    gridExportKwh: parsed.energy.gridExportKwh,
+                  }
+                : null,
+            };
+          } catch {
+            this.yesterdayCache = { date: yDate, fetchedAt: now, points: [], daily: null };
+          }
+        }
+        return {
+          range: 'yesterday',
+          points: this.yesterdayCache.points,
+          dailyHistory: this.yesterdayCache.daily ? [this.yesterdayCache.daily] : [],
+          hasData: this.yesterdayCache.points.length > 0,
+        };
+      }
+      const match = snap.dailyHistory.filter((d) => d.date === yDate);
+      return { range: 'yesterday', points: [], dailyHistory: match, hasData: match.length > 0 };
+    }
+
+    if (range === '7d') {
+      const items = snap.dailyHistory.slice(-7);
+      return { range: '7d', points: snap.powerCurve, dailyHistory: items, hasData: items.length > 0 };
+    }
+
+    if (range === '30d') {
+      const items = snap.dailyHistory.slice(-30);
+      return { range: '30d', points: snap.powerCurve, dailyHistory: items, hasData: items.length > 0 };
+    }
+
+    if (range === '90d') {
+      const items = snap.dailyHistory.slice(-90);
+      return { range: '90d', points: snap.powerCurve, dailyHistory: items, hasData: items.length > 0 };
+    }
+
+    if (range === '1y') {
+      const items = snap.dailyHistory.slice(-365);
+      return { range: '1y', points: snap.powerCurve, dailyHistory: items, hasData: items.length > 0 };
+    }
+
+    return {
+      range: 'today',
+      points: snap.powerCurve,
+      dailyHistory: snap.dailyHistory.slice(-1),
+      hasData: snap.powerCurve.length > 0,
+    };
   }
 }

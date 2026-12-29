@@ -34,9 +34,9 @@
   /* Control Sizing */
   --control-h: 38px;
   --control-icon: 40px;
-  --nav-h: 58px;
+  --nav-h: 56px;
   --bottom-nav-h: 64px;
-  --container-max: 1280px;
+  --container-max: 1560px;
 
   /* Motion */
   --dur-fast: 140ms;
@@ -50,25 +50,27 @@
   --z-toast: 50;
   --z-modal: 60;
 
-  /* Dark Theme (Default — Obsidian Precision) */
-  --bg-canvas: #090b0e;
-  --bg-surface: #111419;
-  --bg-elevated: #171b22;
-  --bg-recessed: #0c0f13;
-  --bg-hover: #1d222b;
-  --bg-nav: rgba(9, 11, 14, 0.84);
+  /* Dark Theme (Phase 2 — Precision Energy OS Graphite) */
+  --bg-canvas: #080b10;
+  --bg-surface: #10151d;
+  --bg-elevated: #151c26;
+  --bg-recessed: #0b0f16;
+  --bg-hover: #1a2330;
+  --bg-nav: rgba(8, 11, 16, 0.86);
+  --bg-glass: rgba(16, 21, 29, 0.82);
+  --bg-twin-stage: radial-gradient(circle at 50% 34%, #182336 0%, #090d14 78%);
 
   --border-subtle: rgba(255, 255, 255, 0.08);
   --border-strong: rgba(255, 255, 255, 0.16);
   --border-grid: rgba(255, 255, 255, 0.06);
 
   --ink-primary: #f1f5f9;
-  --ink-secondary: #94a3b8;
-  --ink-muted: #64748b;
+  --ink-secondary: #a5b2c4;
+  --ink-muted: #8190a5;
 
-  --shadow-surface: 0 1px 2px rgba(0, 0, 0, 0.42), 0 8px 24px rgba(0, 0, 0, 0.28);
-  --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.65);
-  --backdrop: rgba(5, 7, 10, 0.72);
+  --shadow-surface: 0 1px 2px rgba(0, 0, 0, 0.45), 0 10px 28px rgba(0, 0, 0, 0.3);
+  --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.68);
+  --backdrop: rgba(6, 8, 12, 0.76);
   --spotlight-sheen: rgba(255, 255, 255, 0.045);
 
   /* Action Accent — Blue (strictly separate from green healthy state) */
@@ -79,49 +81,49 @@
   --accent-border: rgba(59, 130, 246, 0.36);
 
   /* State Colours */
-  --state-ok: #10b981;
-  --state-ok-ink: #34d399;
-  --state-ok-wash: rgba(16, 185, 129, 0.14);
-  --state-ok-border: rgba(16, 185, 129, 0.34);
+  --state-ok: #42d392;
+  --state-ok-ink: #42d392;
+  --state-ok-wash: rgba(66, 211, 146, 0.14);
+  --state-ok-border: rgba(66, 211, 146, 0.34);
 
-  --state-warn: #f59e0b;
-  --state-warn-ink: #fbbf24;
-  --state-warn-wash: rgba(245, 158, 11, 0.14);
-  --state-warn-border: rgba(245, 158, 11, 0.34);
+  --state-warn: #ffb547;
+  --state-warn-ink: #ffb547;
+  --state-warn-wash: rgba(255, 181, 71, 0.14);
+  --state-warn-border: rgba(255, 181, 71, 0.34);
 
-  --state-danger: #f43f5e;
-  --state-danger-ink: #fb7185;
-  --state-danger-wash: rgba(244, 63, 94, 0.14);
-  --state-danger-border: rgba(244, 63, 94, 0.36);
+  --state-danger: #f47786;
+  --state-danger-ink: #f47786;
+  --state-danger-wash: rgba(244, 119, 134, 0.14);
+  --state-danger-border: rgba(244, 119, 134, 0.36);
 
-  /* Energy Domain Tokens */
-  --energy-solar: #f59e0b;
-  --energy-solar-ink: #fbbf24;
-  --energy-solar-wash: rgba(245, 158, 11, 0.14);
-  --energy-solar-border: rgba(245, 158, 11, 0.38);
+  /* Energy Domain Tokens (Phase 2 Calibrated Palette) */
+  --energy-solar: #ffb547;
+  --energy-solar-ink: #ffb547;
+  --energy-solar-wash: rgba(255, 181, 71, 0.14);
+  --energy-solar-border: rgba(255, 181, 71, 0.38);
 
-  --energy-battery: #14b8a6;
-  --energy-battery-ink: #2dd4bf;
-  --energy-battery-wash: rgba(20, 184, 166, 0.14);
-  --energy-battery-border: rgba(20, 184, 166, 0.38);
+  --energy-battery: #27d6ad;
+  --energy-battery-ink: #27d6ad;
+  --energy-battery-wash: rgba(39, 214, 173, 0.14);
+  --energy-battery-border: rgba(39, 214, 173, 0.38);
 
-  --energy-load: #0ea5e9;
-  --energy-load-ink: #38bdf8;
-  --energy-load-wash: rgba(14, 165, 233, 0.14);
-  --energy-load-border: rgba(14, 165, 233, 0.38);
+  --energy-load: #54a9ff;
+  --energy-load-ink: #54a9ff;
+  --energy-load-wash: rgba(84, 169, 255, 0.14);
+  --energy-load-border: rgba(84, 169, 255, 0.38);
 
-  --energy-export: #10b981;
-  --energy-export-ink: #34d399;
-  --energy-export-wash: rgba(16, 185, 129, 0.14);
-  --energy-export-border: rgba(16, 185, 129, 0.38);
+  --energy-export: #42d392;
+  --energy-export-ink: #42d392;
+  --energy-export-wash: rgba(66, 211, 146, 0.14);
+  --energy-export-border: rgba(66, 211, 146, 0.38);
 
-  --energy-import: #f43f5e;
-  --energy-import-ink: #fb7185;
-  --energy-import-wash: rgba(244, 63, 94, 0.14);
-  --energy-import-border: rgba(244, 63, 94, 0.38);
+  --energy-import: #f47786;
+  --energy-import-ink: #f47786;
+  --energy-import-wash: rgba(244, 119, 134, 0.14);
+  --energy-import-border: rgba(244, 119, 134, 0.38);
 
-  --energy-soc: #8b5cf6;
-  --energy-soc-wash: rgba(139, 92, 246, 0.14);
+  --energy-soc: #a78bfa;
+  --energy-soc-wash: rgba(167, 139, 250, 0.14);
 
   --canvas-glow-a: rgba(59, 130, 246, 0.05);
   --canvas-glow-b: rgba(20, 184, 166, 0.045);
@@ -135,6 +137,8 @@
   --bg-recessed: #edf1f6;
   --bg-hover: #e8eef5;
   --bg-nav: rgba(243, 245, 248, 0.88);
+  --bg-glass: rgba(255, 255, 255, 0.84);
+  --bg-twin-stage: radial-gradient(circle at 50% 30%, #dcebff 0%, #eef2f7 78%);
 
   --border-subtle: rgba(15, 23, 42, 0.09);
   --border-strong: rgba(15, 23, 42, 0.18);
@@ -211,6 +215,8 @@
     --bg-recessed: #edf1f6;
     --bg-hover: #e8eef5;
     --bg-nav: rgba(243, 245, 248, 0.88);
+    --bg-glass: rgba(255, 255, 255, 0.84);
+    --bg-twin-stage: radial-gradient(circle at 50% 30%, #dcebff 0%, #eef2f7 78%);
 
     --border-subtle: rgba(15, 23, 42, 0.09);
     --border-strong: rgba(15, 23, 42, 0.18);

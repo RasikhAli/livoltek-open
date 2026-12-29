@@ -4,6 +4,7 @@ import type {
   AcPhaseMetric,
   AlarmRecord,
   AppConfig,
+  BatteryLimits,
   ConnectionState,
   DailyHistoryPoint,
   DashboardSnapshot,
@@ -11,6 +12,117 @@ import type {
   PvStringMetric,
   RawLivoltekBundle,
 } from './types';
+
+export type RawDeviceParameters = Record<
+  string,
+  { value: string | null; factor: string | null; pointName?: string }
+>;
+
+export function defaultBatteryLimits(configReserveSoc: number, isOffGrid = false): BatteryLimits {
+  return {
+    source: 'config',
+    mainsDischargeMinSocPct: null,
+    mainsRecoverySocPct: null,
+    offGridOp1MinSocPct: null,
+    offGridMinSocPct: null,
+    mainsLowVoltageV: null,
+    mainsRecoveryVoltageV: null,
+    offGridLowVoltageV: null,
+    offGridOp1LowVoltageV: null,
+    overvoltageV: null,
+    maxChargeVoltageV: null,
+    floatChargeVoltageV: null,
+    eqChargeVoltageV: null,
+    maxChargeCurrentA: null,
+    maxMainsChargeCurrentA: null,
+    ratedBatteryCount: null,
+    outputPriorityRaw: null,
+    chargingPriorityRaw: null,
+    activeCutoffSocPct: configReserveSoc,
+    activeCutoffLabel: `Config Reserve (${configReserveSoc}%)`,
+  };
+}
+
+export function parseBatteryLimits(
+  params: RawDeviceParameters | null | undefined,
+  configReserveSoc: number,
+  isOffGrid: boolean
+): BatteryLimits {
+  const base = defaultBatteryLimits(configReserveSoc, isOffGrid);
+  if (!params || Object.keys(params).length === 0) return base;
+
+  const numParam = (key: string): number | null => {
+    const entry = params[key];
+    if (!entry || entry.value === null || entry.value === '') return null;
+    const n = Number(entry.value);
+    return Number.isFinite(n) ? n : null;
+  };
+  const voltParam = (key: string): number | null => {
+    const n = numParam(key);
+    if (n === null) return null;
+    // Some Livoltek registers (e.g. batteryLowOP1ProtectionPointOffGridMode) report 0.1V ticks with factor=1.0
+    const scaled = n > 100 && n < 1000 ? n / 10 : n;
+    return round(scaled, 1);
+  };
+  const socParam = (key: string): number | null => {
+    const n = numParam(key);
+    if (n === null || n < 0 || n > 100) return null;
+    return round(n, 0);
+  };
+
+  const mainsDischargeMinSocPct = socParam('dischargeSOCProtectionPointInMainsMode');
+  const mainsRecoverySocPct = socParam('dischargeSOCRecoveryPointInMainsMode');
+  const offGridOp1MinSocPct = socParam('dischargeOP1SocProtectionPointOffGridMode');
+  const offGridMinSocPct = socParam('dischargeSOCProtectionPointInOffGridMode');
+
+  const hasAnySoc =
+    mainsDischargeMinSocPct !== null ||
+    mainsRecoverySocPct !== null ||
+    offGridOp1MinSocPct !== null ||
+    offGridMinSocPct !== null;
+
+  let activeCutoffSocPct = configReserveSoc;
+  let activeCutoffLabel = `Config Reserve (${configReserveSoc}%)`;
+
+  if (isOffGrid) {
+    if (offGridMinSocPct !== null) {
+      activeCutoffSocPct = offGridMinSocPct;
+      activeCutoffLabel = `Off-Grid Cutoff (${offGridMinSocPct}%)`;
+    } else if (offGridOp1MinSocPct !== null) {
+      activeCutoffSocPct = offGridOp1MinSocPct;
+      activeCutoffLabel = `Off-Grid OP1 Cutoff (${offGridOp1MinSocPct}%)`;
+    }
+  } else if (mainsDischargeMinSocPct !== null) {
+    activeCutoffSocPct = mainsDischargeMinSocPct;
+    activeCutoffLabel = `On-Grid Cutoff (${mainsDischargeMinSocPct}%)`;
+  } else if (offGridMinSocPct !== null) {
+    activeCutoffSocPct = offGridMinSocPct;
+    activeCutoffLabel = `Off-Grid Cutoff (${offGridMinSocPct}%)`;
+  }
+
+  return {
+    source: hasAnySoc ? 'inverter' : 'config',
+    mainsDischargeMinSocPct,
+    mainsRecoverySocPct,
+    offGridOp1MinSocPct,
+    offGridMinSocPct,
+    mainsLowVoltageV: voltParam('batteryLowVoltageProtectionPointInMainsMode'),
+    mainsRecoveryVoltageV: voltParam('batteryDischargeRecoveryPointInMainsMode'),
+    offGridLowVoltageV: voltParam('batteryLowVoltageProtectionPointInOffGridMode'),
+    offGridOp1LowVoltageV: voltParam('batteryLowOP1ProtectionPointOffGridMode'),
+    overvoltageV: voltParam('batteryOvervoltageProtectionPoint'),
+    maxChargeVoltageV: voltParam('maxChargingVoltage'),
+    floatChargeVoltageV: voltParam('floatingChargingVoltage'),
+    eqChargeVoltageV: voltParam('eqChargingVoltage'),
+    maxChargeCurrentA: round(numParam('maximumChargingCurrent'), 1),
+    maxMainsChargeCurrentA: round(numParam('maximumMainsChargingCurrent'), 1),
+    ratedBatteryCount: numParam('ratedBatteryCount'),
+    outputPriorityRaw: params.outputPriority?.value ?? null,
+    chargingPriorityRaw: params.batteryChargingPriority?.value ?? null,
+    activeCutoffSocPct,
+    activeCutoffLabel,
+  };
+}
 
 export const RUNNING_STATUS_MAP: Record<string, string> = {
   '0': 'Normal',
@@ -647,9 +759,12 @@ export function buildUnconfiguredSnapshot(connection?: Partial<ConnectionState>)
       bmsVersion: null,
       wifiVersion: null,
       inverterTempC: null,
+      busVoltageV: null,
+      wifiSignalPct: null,
       runningStatus: 'Offline',
       commStatus: 'Offline',
       workMode: null,
+      ratedPowerKw: null,
       updatedAt: null,
     },
     powerFlow: {
@@ -660,6 +775,8 @@ export function buildUnconfiguredSnapshot(connection?: Partial<ConnectionState>)
       gridDirection: 'idle',
       loadKw: 0,
       loadStatus: 'Idle',
+      loadVoltageV: null,
+      loadCurrentA: null,
       batteryKw: 0,
       batteryStatus: 'Idle',
       batteryDirection: 'idle',
@@ -703,6 +820,7 @@ export function buildUnconfiguredSnapshot(connection?: Partial<ConnectionState>)
       cellMinV: null,
       timeToFullMin: null,
       timeToEmptyMin: null,
+      limits: defaultBatteryLimits(10, false),
     },
     pvStrings: [],
     acGrid: {
@@ -720,6 +838,7 @@ export function buildUnconfiguredSnapshot(connection?: Partial<ConnectionState>)
       currentA: null,
       frequencyHz: null,
       activePowerKw: null,
+      apparentPowerVa: null,
     },
     powerCurve: [],
     dailyHistory: [],
@@ -842,10 +961,13 @@ export function buildDashboardSnapshot(
   const bmsCapacityAh = round(toNum(getField(storage, 'BMSCapacity')), 1);
 
   let estimatedCapacityKwh: number | null = null;
+  let capacitySource: 'user' | 'portal' | 'bms' | 'none' = 'none';
   if (config.batteryCapacityKwh && config.batteryCapacityKwh > 0) {
     estimatedCapacityKwh = config.batteryCapacityKwh;
+    capacitySource = 'user';
   } else if (bmsCapacityAh && batteryVoltageV) {
     estimatedCapacityKwh = round((bmsCapacityAh * batteryVoltageV) / 1000, 2);
+    capacitySource = 'bms';
   }
 
   const reserveSoc = config.batteryReserveSoc ?? 10;
@@ -936,11 +1058,14 @@ export function buildDashboardSnapshot(
       bmsVersion: null,
       wifiVersion: null,
       inverterTempC: null,
+      busVoltageV: null,
+      wifiSignalPct: null,
       runningStatus: mapLabel(RUNNING_STATUS_MAP, runningRaw, 'Unknown'),
       commStatus,
       workMode: getField(devDetails, 'workmode')
         ? mapLabel(WORK_MODE_MAP, getField(devDetails, 'workmode'))
         : null,
+      ratedPowerKw: round(toNum(getField(devDetails, 'ratedPower')), 2),
       updatedAt: toTimestampMs(getField(devDetails, 'updateTime') ?? getField(realtime, 'timestamp')),
     },
     powerFlow: {
@@ -951,6 +1076,8 @@ export function buildDashboardSnapshot(
       gridDirection,
       loadKw,
       loadStatus,
+      loadVoltageV: null,
+      loadCurrentA: null,
       batteryKw,
       batteryStatus,
       batteryDirection,
@@ -990,6 +1117,7 @@ export function buildDashboardSnapshot(
       currentA: batteryCurrentA,
       bmsCapacityAh,
       estimatedCapacityKwh,
+      capacitySource,
       cycleCount: toNum(getField(storage, 'cycleCount')),
       batteryType: batteryTypeRaw ? mapLabel(BATTERY_TYPE_MAP, batteryTypeRaw) : null,
       batterySn: getField(storage, 'batterySn') ? String(getField(storage, 'batterySn')) : null,
@@ -999,6 +1127,7 @@ export function buildDashboardSnapshot(
       cellMinV: null,
       timeToFullMin,
       timeToEmptyMin,
+      limits: defaultBatteryLimits(reserveSoc, false),
     },
     pvStrings: parsePvStrings(realtime),
     acGrid: {
@@ -1012,6 +1141,7 @@ export function buildDashboardSnapshot(
       currentA: round(toNum(getField(realtime, 'epsCurrent')), 2),
       frequencyHz: round(toNum(getField(realtime, 'epsFrequency')), 2),
       activePowerKw: null,
+      apparentPowerVa: null,
     },
     powerCurve: parsePowerCurve(raw.hisPowerflow),
     dailyHistory,
@@ -1026,12 +1156,18 @@ export function buildPortalSnapshot(
   dailyHistory: DailyHistoryPoint[],
   config: AppConfig,
   connection: ConnectionState,
-  todayIntegrated?: IntegratedPortalEnergy | null
+  todayIntegrated?: IntegratedPortalEnergy | null,
+  deviceParams?: RawDeviceParameters | null
 ): DashboardSnapshot {
   const pvKw = round(readUnitNum(info, 'pvPower', 'kW') ?? 0, 3) ?? 0;
+  const rawGridCandidates = [
+    readUnitNum(info, 'girdPower', 'kW'),
+    readUnitNum(info, 'smActivePower', 'kW'),
+    readUnitNum(info, 'dwActivePower', 'kW'),
+  ];
   const rawGridKw =
-    readUnitNum(info, 'girdPower', 'kW') ??
-    readUnitNum(info, 'smActivePower', 'kW') ??
+    rawGridCandidates.find((v) => v !== null && Math.abs(v) > 0.005) ??
+    rawGridCandidates.find((v) => v !== null) ??
     0;
   const gridStatusFlag = getField(info, 'smActivePowerStatus');
   let gridDirection: 'importing' | 'exporting' | 'idle' = 'idle';
@@ -1108,25 +1244,16 @@ export function buildPortalSnapshot(
   const portalCapKwh = readUnitNum(info, 'batteryCapacityKwh', 'kWh');
 
   let estimatedCapacityKwh: number | null = null;
+  let capacitySource: 'user' | 'portal' | 'bms' | 'none' = 'none';
   if (config.batteryCapacityKwh && config.batteryCapacityKwh > 0) {
     estimatedCapacityKwh = config.batteryCapacityKwh;
+    capacitySource = 'user';
   } else if (portalCapKwh && portalCapKwh > 0) {
     estimatedCapacityKwh = round(portalCapKwh, 2);
+    capacitySource = 'portal';
   } else if (bmsCapacityAh && batteryVoltageV) {
     estimatedCapacityKwh = round((bmsCapacityAh * batteryVoltageV) / 1000, 2);
-  }
-
-  const reserveSoc = config.batteryReserveSoc ?? 10;
-  let timeToFullMin: number | null = null;
-  let timeToEmptyMin: number | null = null;
-  if (estimatedCapacityKwh && batterySoc !== null && batteryKw >= 0.02) {
-    if (batteryDirection === 'charging' && batterySoc < 100) {
-      timeToFullMin = Math.round((((100 - batterySoc) / 100) * estimatedCapacityKwh / batteryKw) * 60);
-    } else if (batteryDirection === 'discharging' && batterySoc > reserveSoc) {
-      timeToEmptyMin = Math.round(
-        (((batterySoc - reserveSoc) / 100) * estimatedCapacityKwh / batteryKw) * 60
-      );
-    }
+    capacitySource = 'bms';
   }
 
   const singleV = readUnitNum(info, 'girdVoltage', 'V');
@@ -1168,6 +1295,40 @@ export function buildPortalSnapshot(
     readUnitNum(info, 'epsActivePower', 'kW') ?? readUnitNum(info, 'epsPower', 'kW'),
     3
   );
+  const epsApparentPowerVa = round(
+    (() => {
+      const v = readUnitNum(info, 'epsApparentPower', 'kW');
+      return v !== null && v > 0 ? v * 1000 : null;
+    })(),
+    0
+  );
+
+  // Pick first positive frequency when grid voltage is live (fixes GF1 reporting girdFrequency=0 while acFrequency=50.12)
+  const rawGridFreqCandidates = [
+    readUnitNum(info, 'girdFrequency', 'Hz'),
+    readUnitNum(info, 'acFrequency', 'Hz'),
+    readUnitNum(info, 'dwFrequency', 'Hz'),
+    readUnitNum(info, 'rFrequency', 'Hz'),
+  ];
+  const positiveGridFreq = rawGridFreqCandidates.find((f) => f !== null && f > 0) ?? null;
+  const resolvedGridFreq =
+    positiveGridFreq !== null
+      ? positiveGridFreq
+      : rawGridFreqCandidates.find((f) => f !== null) ?? null;
+
+  // Avoid showing 0 VA when the inverter omits apparent power on mains
+  const gridApparentVaRaw = (() => {
+    const v =
+      readUnitNum(info, 'dwApparentPower', 'kW') ??
+      readUnitNum(info, 'acAppearentPower', 'kW');
+    if (v === null || v <= 0) return null;
+    return v * 1000;
+  })();
+
+  const loadVoltageV = round(readUnitNum(info, 'loadVoltage', 'V'), 1);
+  const loadCurrentA = round(readUnitNum(info, 'loadCurrent', 'A'), 2);
+  const pvStatus =
+    pvKw >= 0.015 ? 'Generating' : pvKw > 0 ? 'Residual' : 'Idle';
 
   const alarms = parseAlarmsList(alarmsRaw);
   const runningStatus = info
@@ -1179,6 +1340,21 @@ export function buildPortalSnapshot(
         isFresh || !updateTimeMs
       )
     : 'Unknown';
+
+  const isOffGrid = runningStatus.toLowerCase().includes('off-grid');
+  const batteryLimits = parseBatteryLimits(deviceParams, config.batteryReserveSoc ?? 10, isOffGrid);
+  const reserveSoc = batteryLimits.activeCutoffSocPct;
+  let timeToFullMin: number | null = null;
+  let timeToEmptyMin: number | null = null;
+  if (estimatedCapacityKwh && batterySoc !== null && batteryKw >= 0.02) {
+    if (batteryDirection === 'charging' && batterySoc < 100) {
+      timeToFullMin = Math.round((((100 - batterySoc) / 100) * estimatedCapacityKwh / batteryKw) * 60);
+    } else if (batteryDirection === 'discharging' && batterySoc > reserveSoc) {
+      timeToEmptyMin = Math.round(
+        (((batterySoc - reserveSoc) / 100) * estimatedCapacityKwh / batteryKw) * 60
+      );
+    }
+  }
 
   const rawMaxTemp = readUnitNum(info, 'batteryMaxTemperature', 'C');
   const rawMinTemp = readUnitNum(info, 'batteryMinTemperature', 'C');
@@ -1209,7 +1385,8 @@ export function buildPortalSnapshot(
       name: config.siteName || firstNonEmpty(info, 'stationName', 'powerStationName') || 'My Livoltek Inverter',
       type: batterySoc !== null || (estimatedCapacityKwh ?? 0) > 0 ? 'Solar + Storage' : 'Grid-tied Solar',
       status: commStatus === 'Online' ? 'All Online' : commStatus,
-      pvCapacityKwp: round(toNum(getField(info, 'capacityLevelDouble', 'powerLevel')), 1),
+      // capacityLevelDouble is the INVERTER rated kW, NOT installed PV array kWp
+      pvCapacityKwp: null,
       country: firstNonEmpty(info, 'countryName'),
       timezone: firstNonEmpty(info, 'timezone'),
       onlineDevices: commStatus === 'Online' ? 1 : 0,
@@ -1225,14 +1402,17 @@ export function buildPortalSnapshot(
       bmsVersion: firstNonEmpty(info, 'bMSVersion'),
       wifiVersion: firstNonEmpty(info, 'wifiVersion'),
       inverterTempC: round(readUnitNum(info, 'temperature', 'C'), 1),
+      busVoltageV: round(readUnitNum(info, 'busVoltage', 'V'), 1),
+      wifiSignalPct: round(toNum(getField(info, 'intensity')), 0),
       runningStatus,
       commStatus,
       workMode: getField(info, 'workMode') ? mapLabel(WORK_MODE_MAP, getField(info, 'workMode')) : null,
+      ratedPowerKw: round(toNum(getField(info, 'capacityLevelDouble', 'powerLevel')), 2),
       updatedAt: updateTimeMs,
     },
     powerFlow: {
       pvKw,
-      pvStatus: pvKw > 0.01 ? 'Generating' : 'Offline',
+      pvStatus,
       gridKw,
       gridStatus:
         gridDirection === 'exporting'
@@ -1242,7 +1422,9 @@ export function buildPortalSnapshot(
             : 'Idle',
       gridDirection,
       loadKw,
-      loadStatus: loadKw > 0.01 ? 'Consuming' : 'Idle',
+      loadStatus: loadKw > 0.005 ? 'Consuming' : (epsApparentPowerVa ?? 0) > 10 ? 'Bypass / Standby' : 'Idle',
+      loadVoltageV,
+      loadCurrentA,
       batteryKw,
       batteryStatus:
         batteryDirection === 'charging'
@@ -1285,6 +1467,7 @@ export function buildPortalSnapshot(
       currentA: batteryCurrentA,
       bmsCapacityAh,
       estimatedCapacityKwh,
+      capacitySource,
       cycleCount: null,
       batteryType: rawBatteryType !== undefined && rawBatteryType !== null
         ? mapLabel(BATTERY_TYPE_MAP, rawBatteryType)
@@ -1296,6 +1479,7 @@ export function buildPortalSnapshot(
       cellMinV,
       timeToFullMin,
       timeToEmptyMin,
+      limits: batteryLimits,
     },
     pvStrings: parsePvStrings(info),
     acGrid: {
@@ -1304,25 +1488,15 @@ export function buildPortalSnapshot(
         readUnitNum(info, 'dwActivePower', 'kW') ?? readUnitNum(info, 'acPower', 'kW'),
         3
       ),
-      apparentPowerVa: round(
-        (() => {
-          const v = readUnitNum(info, 'dwApparentPower', 'kW') ?? readUnitNum(info, 'acAppearentPower', 'kW');
-          return v !== null ? v * 1000 : null;
-        })(),
-        0
-      ),
-      frequencyHz: round(
-        readUnitNum(info, 'girdFrequency', 'Hz') ??
-          readUnitNum(info, 'dwFrequency', 'Hz') ??
-          readUnitNum(info, 'rFrequency', 'Hz'),
-        2
-      ),
+      apparentPowerVa: round(gridApparentVaRaw, 0),
+      frequencyHz: round(resolvedGridFreq, 2),
     },
     eps: {
       voltageV: epsVoltageV,
       currentA: round(readUnitNum(info, 'epsCurrent', 'A'), 2),
       frequencyHz: round(readUnitNum(info, 'ePSFrequency', 'Hz'), 2),
       activePowerKw: epsActivePowerKw,
+      apparentPowerVa: epsApparentPowerVa,
     },
     powerCurve,
     dailyHistory,

@@ -7,9 +7,9 @@ import {
   Loader2,
   LogOut,
   RefreshCw,
-  Sun,
   User,
 } from 'lucide-react';
+import { BrandMark } from './BrandMark';
 import type {
   AuthMode,
   DashboardSnapshot,
@@ -786,7 +786,7 @@ export function ConnectScreen({ onConnected }: ConnectScreenProps) {
       <div className="panel" style={{ width: 'min(540px, 100%)', display: 'flex', flexDirection: 'column', gap: 18 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
           <div className="brand-mark" aria-hidden="true">
-            <Sun size={19} color="var(--energy-solar)" strokeWidth={2.2} />
+            <BrandMark size={22} />
           </div>
           <div>
             <h1 style={{ margin: 0, fontSize: 'var(--text-lg)', fontWeight: 700 }}>

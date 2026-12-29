@@ -1,0 +1,12 @@
+services:
+  livoltek-open:
+    build: .
+    container_name: livoltek-open
+    restart: unless-stopped
+    ports:
+      - "3456:3456"
+    volumes:
+      - ./data:/app/data
+    environment:
+      - NODE_ENV=production
+      - PORT=3456

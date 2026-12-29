@@ -1,10 +1,59 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { AppConfig, AuthMode, PublicConfig, SaveConfigInput, ServerRegion } from './types';
+import type {
+  AlertConfig,
+  AppConfig,
+  ArrayConfig,
+  AuthMode,
+  PublicConfig,
+  SaveConfigInput,
+  ServerRegion,
+  TariffConfig,
+  WeatherConfig,
+} from './types';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const CONFIG_PATH = path.join(DATA_DIR, 'config.json');
+
+export const DEFAULT_TARIFF: TariffConfig = {
+  enabled: false,
+  currency: 'PKR',
+  importRate: 0,
+  exportRate: 0,
+  netMetering: false,
+  peakEnabled: false,
+  peakRate: 0,
+  peakStartHour: 18,
+  peakEndHour: 22,
+  dailySolarGoalKwh: undefined,
+  fixedCharge: 0,
+  taxPct: 0,
+  billingCycleDay: 1,
+};
+
+export const DEFAULT_ALERTS: AlertConfig = {
+  browserNotifications: false,
+  webhookUrl: '',
+  notifyOnOutage: true,
+  notifyOnLowBattery: true,
+  notifyOnFault: true,
+  notifyOnStale: true,
+  lowBatteryPct: 25,
+  cooldownMin: 15,
+};
+
+export const DEFAULT_WEATHER: WeatherConfig = {
+  enabled: false,
+  latitude: undefined,
+  longitude: undefined,
+  locationLabel: '',
+};
+
+export const DEFAULT_ARRAY: ArrayConfig = {
+  panelCount: undefined,
+  installedKwp: undefined,
+};
 
 export const DEFAULT_CONFIG: AppConfig = {
   configured: false,
@@ -31,7 +80,132 @@ export const DEFAULT_CONFIG: AppConfig = {
   pollIntervalSec: 10,
   batteryCapacityKwh: undefined,
   batteryReserveSoc: 10,
+  tariff: { ...DEFAULT_TARIFF },
+  alerts: { ...DEFAULT_ALERTS },
+  weather: { ...DEFAULT_WEATHER },
+  solarArray: { ...DEFAULT_ARRAY },
 };
+
+function sanitizeTariff(raw?: Partial<TariffConfig>, base: TariffConfig = DEFAULT_TARIFF): TariffConfig {
+  const num = (v: unknown, fallback: number, min = 0, max = 1_000_000) => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, n));
+  };
+  const currency = typeof raw?.currency === 'string' && raw.currency.trim()
+    ? raw.currency.trim().toUpperCase().slice(0, 6)
+    : base.currency;
+  const goalRaw = raw?.dailySolarGoalKwh;
+  const dailySolarGoalKwh =
+    goalRaw === undefined
+      ? base.dailySolarGoalKwh
+      : Number(goalRaw) > 0
+        ? Number(goalRaw)
+        : undefined;
+  return {
+    enabled: raw?.enabled !== undefined ? Boolean(raw.enabled) : base.enabled,
+    currency,
+    importRate: num(raw?.importRate, base.importRate, 0),
+    exportRate: num(raw?.exportRate, base.exportRate, 0),
+    netMetering: raw?.netMetering !== undefined ? Boolean(raw.netMetering) : base.netMetering,
+    peakEnabled: raw?.peakEnabled !== undefined ? Boolean(raw.peakEnabled) : base.peakEnabled,
+    peakRate: num(raw?.peakRate, base.peakRate, 0),
+    peakStartHour: Math.round(num(raw?.peakStartHour, base.peakStartHour, 0, 23)),
+    peakEndHour: Math.round(num(raw?.peakEndHour, base.peakEndHour, 0, 23)),
+    dailySolarGoalKwh,
+    fixedCharge: num(raw?.fixedCharge, base.fixedCharge ?? 0, 0, 1_000_000),
+    taxPct: num(raw?.taxPct, base.taxPct ?? 0, 0, 100),
+    billingCycleDay: Math.round(num(raw?.billingCycleDay, base.billingCycleDay ?? 1, 1, 28)),
+  };
+}
+
+function sanitizeWebhookUrl(val: unknown): string {
+  if (typeof val !== 'string') return '';
+  const trimmed = val.trim();
+  if (!trimmed) return '';
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return '';
+    return trimmed.slice(0, 512);
+  } catch {
+    return '';
+  }
+}
+
+function sanitizeAlerts(
+  raw: Partial<AlertConfig> | undefined,
+  base: AlertConfig,
+  clearWebhook = false
+): AlertConfig {
+  const num = (v: unknown, fallback: number, min: number, max: number) => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.round(Math.max(min, Math.min(max, n)));
+  };
+  let webhookUrl = base.webhookUrl;
+  if (clearWebhook) {
+    webhookUrl = '';
+  } else if (typeof raw?.webhookUrl === 'string' && raw.webhookUrl.trim() !== '') {
+    webhookUrl = sanitizeWebhookUrl(raw.webhookUrl);
+  }
+  return {
+    browserNotifications:
+      raw?.browserNotifications !== undefined ? Boolean(raw.browserNotifications) : base.browserNotifications,
+    webhookUrl,
+    notifyOnOutage: raw?.notifyOnOutage !== undefined ? Boolean(raw.notifyOnOutage) : base.notifyOnOutage,
+    notifyOnLowBattery:
+      raw?.notifyOnLowBattery !== undefined ? Boolean(raw.notifyOnLowBattery) : base.notifyOnLowBattery,
+    notifyOnFault: raw?.notifyOnFault !== undefined ? Boolean(raw.notifyOnFault) : base.notifyOnFault,
+    notifyOnStale: raw?.notifyOnStale !== undefined ? Boolean(raw.notifyOnStale) : base.notifyOnStale,
+    lowBatteryPct: num(raw?.lowBatteryPct, base.lowBatteryPct, 5, 95),
+    cooldownMin: num(raw?.cooldownMin, base.cooldownMin, 1, 240),
+  };
+}
+
+function sanitizeWeather(raw: Partial<WeatherConfig> | undefined, base: WeatherConfig): WeatherConfig {
+  const latRaw = raw?.latitude;
+  const lonRaw = raw?.longitude;
+  const lat =
+    latRaw === undefined ? base.latitude : Number.isFinite(Number(latRaw)) && Math.abs(Number(latRaw)) <= 90 ? Number(latRaw) : undefined;
+  const lon =
+    lonRaw === undefined ? base.longitude : Number.isFinite(Number(lonRaw)) && Math.abs(Number(lonRaw)) <= 180 ? Number(lonRaw) : undefined;
+  const label =
+    raw?.locationLabel !== undefined
+      ? String(raw.locationLabel).trim().slice(0, 80)
+      : (base.locationLabel ?? '');
+  return {
+    enabled: raw?.enabled !== undefined ? Boolean(raw.enabled) : base.enabled,
+    latitude: lat,
+    longitude: lon,
+    locationLabel: label,
+  };
+}
+
+function sanitizeArray(raw: Partial<ArrayConfig> | undefined, base: ArrayConfig): ArrayConfig {
+  const panelCount =
+    raw?.panelCount === undefined
+      ? base.panelCount
+      : Number(raw.panelCount) > 0
+        ? Math.round(Math.min(200, Number(raw.panelCount)))
+        : undefined;
+  const installedKwp =
+    raw?.installedKwp === undefined
+      ? base.installedKwp
+      : Number(raw.installedKwp) > 0
+        ? Math.round(Math.min(500, Number(raw.installedKwp)) * 100) / 100
+        : undefined;
+  return { panelCount, installedKwp };
+}
+
+function maskWebhookHost(url: string): string {
+  if (!url) return '';
+  try {
+    const u = new URL(url);
+    return `${u.protocol}//${u.hostname}/••••`;
+  } catch {
+    return 'configured';
+  }
+}
 
 export function hashPortalPassword(plaintext: string): string {
   return crypto.createHash('md5').update(plaintext, 'utf8').digest('hex');
@@ -86,6 +260,10 @@ export function loadConfig(): AppConfig {
         parsed.batteryReserveSoc !== undefined && Number.isFinite(Number(parsed.batteryReserveSoc))
           ? Math.max(0, Math.min(100, Number(parsed.batteryReserveSoc)))
           : 10,
+      tariff: sanitizeTariff(parsed.tariff, DEFAULT_TARIFF),
+      alerts: sanitizeAlerts(parsed.alerts, DEFAULT_ALERTS),
+      weather: sanitizeWeather(parsed.weather, DEFAULT_WEATHER),
+      solarArray: sanitizeArray(parsed.solarArray, DEFAULT_ARRAY),
     };
   } catch {
     return { ...DEFAULT_CONFIG };
@@ -148,6 +326,10 @@ export function saveConfig(partial: SaveConfigInput): AppConfig {
       partial.batteryReserveSoc !== undefined && Number.isFinite(Number(partial.batteryReserveSoc))
         ? Math.max(0, Math.min(100, Number(partial.batteryReserveSoc)))
         : current.batteryReserveSoc,
+    tariff: sanitizeTariff(partial.tariff, current.tariff),
+    alerts: sanitizeAlerts(partial.alerts, current.alerts, Boolean(partial.clearWebhook)),
+    weather: sanitizeWeather(partial.weather, current.weather),
+    solarArray: sanitizeArray(partial.solarArray, current.solarArray),
   };
 
   if (!fs.existsSync(DATA_DIR)) {
@@ -196,5 +378,19 @@ export function toPublicConfig(config: AppConfig): PublicConfig {
     pollIntervalSec: config.pollIntervalSec,
     batteryCapacityKwh: config.batteryCapacityKwh,
     batteryReserveSoc: config.batteryReserveSoc,
+    tariff: config.tariff,
+    alerts: {
+      browserNotifications: config.alerts.browserNotifications,
+      notifyOnOutage: config.alerts.notifyOnOutage,
+      notifyOnLowBattery: config.alerts.notifyOnLowBattery,
+      notifyOnFault: config.alerts.notifyOnFault,
+      notifyOnStale: config.alerts.notifyOnStale,
+      lowBatteryPct: config.alerts.lowBatteryPct,
+      cooldownMin: config.alerts.cooldownMin,
+      hasWebhook: Boolean(config.alerts.webhookUrl),
+      webhookHostMasked: maskWebhookHost(config.alerts.webhookUrl),
+    },
+    weather: config.weather,
+    solarArray: config.solarArray,
   };
 }

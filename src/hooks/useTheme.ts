@@ -33,7 +33,7 @@ export function useTheme() {
     }
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) {
-      meta.setAttribute('content', theme === 'light' ? '#f3f5f8' : '#090b0e');
+      meta.setAttribute('content', theme === 'light' ? '#f3f5f8' : '#080b10');
     }
   }, [theme]);
 

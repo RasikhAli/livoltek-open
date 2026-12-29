@@ -1,8 +1,11 @@
 import { motion } from 'framer-motion';
 import {
   Activity,
+  Banknote,
+  BarChart3,
   Bell,
   LayoutDashboard,
+  Maximize2,
   Moon,
   RefreshCw,
   Settings,
@@ -12,8 +15,9 @@ import type { DashboardSnapshot } from '../../server/types';
 import type { Theme } from '../hooks/useTheme';
 import { fmtCountdown, fmtRelativeTime } from '../lib/format';
 import { SNAP } from '../motion/seeds';
+import { BrandMark } from './BrandMark';
 
-export type NavTab = 'overview' | 'diagnostics' | 'alarms';
+export type NavTab = 'overview' | 'analytics' | 'cost' | 'diagnostics' | 'alarms';
 
 interface AppShellProps {
   snapshot: DashboardSnapshot;
@@ -25,6 +29,7 @@ interface AppShellProps {
   refreshing: boolean;
   onRefresh: () => void;
   onOpenSettings: () => void;
+  onEnterKiosk?: () => void;
 }
 
 export function AppShell({
@@ -37,6 +42,7 @@ export function AppShell({
   refreshing,
   onRefresh,
   onOpenSettings,
+  onEnterKiosk,
 }: AppShellProps) {
   const { connection, site, device, alarms } = snapshot;
 
@@ -58,6 +64,8 @@ export function AppShell({
 
   const navItems: Array<{ id: NavTab; label: string; icon: typeof LayoutDashboard; badge?: number }> = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+    { id: 'analytics', label: 'Analytics', icon: BarChart3 },
+    { id: 'cost', label: 'Cost', icon: Banknote },
     { id: 'diagnostics', label: 'Diagnostics', icon: Activity },
     {
       id: 'alarms',
@@ -73,13 +81,19 @@ export function AppShell({
         <div className="app-header__inner">
           <div className="brand-lockup">
             <div className="brand-mark" aria-hidden="true">
-              <Sun size={18} color="var(--energy-solar)" strokeWidth={2.2} />
+              <BrandMark size={22} />
             </div>
             <div className="brand-copy">
               <div className="brand-title">{site.name || 'Livoltek Open'}</div>
               <div className="brand-meta">
                 {device.model}
-                {site.pvCapacityKwp !== null ? ` · ${site.pvCapacityKwp} kW` : ''}
+                {device.ratedPowerKw !== null
+                  ? ` · ${device.ratedPowerKw} kW Inverter`
+                  : site.pvCapacityKwp !== null
+                    ? ` · ${site.pvCapacityKwp} kWp PV`
+                    : ''}
+                {` · ${device.runningStatus}`}
+                {activeAlarmCount > 0 ? ` · ${activeAlarmCount} Alarm${activeAlarmCount > 1 ? 's' : ''}` : ''}
               </div>
             </div>
           </div>
@@ -136,6 +150,18 @@ export function AppShell({
               <RefreshCw size={16} className={refreshing ? 'spin' : undefined} />
             </button>
 
+            {onEnterKiosk && (
+              <button
+                type="button"
+                className="btn btn--quiet header-kiosk-btn"
+                onClick={onEnterKiosk}
+                aria-label="Enter ambient wall-display kiosk mode"
+                title="Wall-display kiosk mode"
+              >
+                <Maximize2 size={15} />
+              </button>
+            )}
+
             <button
               type="button"
               className="btn btn--quiet"
@@ -160,25 +186,27 @@ export function AppShell({
       </header>
 
       <nav className="bottom-nav" aria-label="Mobile navigation">
-        {navItems.map((item) => {
-          const Icon = item.icon;
-          const isActive = activeTab === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              className={`bottom-nav__btn ${isActive ? 'is-active' : ''}`}
-              aria-current={isActive ? 'page' : undefined}
-              onClick={() => onSelectTab(item.id)}
-            >
-              <Icon size={18} />
-              <span>
-                {item.label}
-                {item.badge !== undefined ? ` (${item.badge})` : ''}
-              </span>
-            </button>
-          );
-        })}
+        {navItems
+          .filter((n) => n.id !== 'cost')
+          .map((item) => {
+            const Icon = item.icon;
+            const isActive = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                className={`bottom-nav__btn ${isActive ? 'is-active' : ''}`}
+                aria-current={isActive ? 'page' : undefined}
+                onClick={() => onSelectTab(item.id)}
+              >
+                <Icon size={18} />
+                <span>
+                  {item.label}
+                  {item.badge !== undefined ? ` (${item.badge})` : ''}
+                </span>
+              </button>
+            );
+          })}
         <button
           type="button"
           className="bottom-nav__btn"

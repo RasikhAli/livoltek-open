@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { DashboardSnapshot } from '../../server/types';
-import { fetchDashboard, triggerRefresh } from '../lib/api';
+import type { DashboardSnapshot, PublicConfig } from '../../server/types';
+import { fetchConfig, fetchDashboard, triggerRefresh } from '../lib/api';
 
 export interface ToastMessage {
   id: number;
@@ -8,8 +8,41 @@ export interface ToastMessage {
   tone: 'ok' | 'error' | 'info';
 }
 
+const SNAPSHOT_CACHE_KEY = 'livoltek-last-snapshot';
+
+function readCachedSnapshot(): DashboardSnapshot | null {
+  try {
+    const raw = localStorage.getItem(SNAPSHOT_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as DashboardSnapshot;
+    if (!parsed || typeof parsed !== 'object') return null;
+    // Never present a localStorage-restored snapshot as live until SSE/HTTP confirms
+    return {
+      ...parsed,
+      connection: {
+        ...parsed.connection,
+        status: parsed.configured ? 'degraded' : 'unconfigured',
+        error: parsed.configured ? 'Showing cached snapshot while connecting...' : null,
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedSnapshot(snap: DashboardSnapshot): void {
+  try {
+    if (!snap.configured) return;
+    // Only non-sensitive telemetry is cached (never secrets/passwords/tokens)
+    localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify(snap));
+  } catch {
+    // ignore quota errors
+  }
+}
+
 export function useLiveDashboard() {
-  const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
+  const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(() => readCachedSnapshot());
+  const [config, setConfig] = useState<PublicConfig | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -22,18 +55,33 @@ export function useLiveDashboard() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 3200);
   }, []);
 
+  const applySnapshot = useCallback((data: DashboardSnapshot) => {
+    setSnapshot(data);
+    writeCachedSnapshot(data);
+  }, []);
+
   const loadSnapshot = useCallback(async () => {
     try {
       const data = await fetchDashboard();
-      setSnapshot(data);
+      applySnapshot(data);
       setLoadError(null);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Unable to reach local server');
+    }
+  }, [applySnapshot]);
+
+  const loadConfig = useCallback(async () => {
+    try {
+      const cfg = await fetchConfig();
+      setConfig(cfg);
+    } catch {
+      // non-fatal
     }
   }, []);
 
   useEffect(() => {
     void loadSnapshot();
+    void loadConfig();
 
     let streamActive = false;
     const es = new EventSource('/api/stream');
@@ -44,7 +92,7 @@ export function useLiveDashboard() {
       streamActive = true;
       try {
         const data = JSON.parse(evt.data) as DashboardSnapshot;
-        setSnapshot(data);
+        applySnapshot(data);
         setLoadError(null);
       } catch {
         // Ignore malformed frame
@@ -75,13 +123,13 @@ export function useLiveDashboard() {
       window.clearInterval(clockId);
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     };
-  }, [loadSnapshot]);
+  }, [applySnapshot, loadConfig, loadSnapshot]);
 
   const manualRefresh = useCallback(async () => {
     setRefreshing(true);
     try {
       const data = await triggerRefresh();
-      setSnapshot(data);
+      applySnapshot(data);
       setLoadError(null);
       showToast('Synced latest telemetry', 'ok');
     } catch (err) {
@@ -91,11 +139,14 @@ export function useLiveDashboard() {
     } finally {
       setRefreshing(false);
     }
-  }, [showToast]);
+  }, [applySnapshot, showToast]);
 
   return {
     snapshot,
-    setSnapshot,
+    setSnapshot: applySnapshot,
+    config,
+    setConfig,
+    loadConfig,
     loadError,
     setLoadError,
     refreshing,

@@ -555,4 +555,78 @@ export class LivoltekPortalClient {
         : []
     );
   }
+
+  /**
+   * Read-only fetch of inverter configuration registers (/hess-ota/device/operation/point/newInfo).
+   * Returns real protection thresholds (e.g., on-grid discharge cutoff SoC, off-grid OP1 & hard
+   * cutoff SoC, recovery SoC, voltage limits). Never executes any write/control command.
+   */
+  async getDeviceParameters(
+    deviceId: string,
+    sn: string,
+    retryOnAuth = true
+  ): Promise<Record<string, { value: string | null; factor: string | null; pointName?: string }>> {
+    const token = await this.login(false);
+    const url = new URL(`${this.baseUrl}/hess-ota/device/operation/point/newInfo`);
+    url.searchParams.set('id', deviceId);
+    url.searchParams.set('deviceId', deviceId);
+    if (sn) url.searchParams.set('sn', sn);
+
+    let res: Response;
+    try {
+      res = await this.fetchImpl(url.toString(), {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          language: 'en',
+        },
+        body: JSON.stringify({ id: deviceId, deviceId, sn }),
+        signal: this.timeoutSignal(),
+      });
+    } catch (err) {
+      throw new PortalApiError(
+        `Portal parameter request failed: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+
+    if (res.status === 401 && retryOnAuth) {
+      this.invalidateToken();
+      await this.login(true);
+      return this.getDeviceParameters(deviceId, sn, false);
+    }
+
+    const text = await res.text();
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new PortalApiError(`Portal returned invalid JSON for device parameters (HTTP ${res.status}).`);
+    }
+
+    try {
+      const env = checkPortalEnvelope(parsed);
+      const data = env.data;
+      if (!data || typeof data !== 'object' || Array.isArray(data)) return {};
+      const out: Record<string, { value: string | null; factor: string | null; pointName?: string }> = {};
+      for (const [k, v] of Object.entries(data as Record<string, unknown>)) {
+        if (!v || typeof v !== 'object') continue;
+        const rec = v as Record<string, unknown>;
+        out[k] = {
+          value: rec.value !== null && rec.value !== undefined ? String(rec.value) : null,
+          factor: rec.factor !== null && rec.factor !== undefined ? String(rec.factor) : null,
+          pointName: typeof rec.pointName === 'string' ? rec.pointName : undefined,
+        };
+      }
+      return out;
+    } catch (err) {
+      if (retryOnAuth && shouldRelogin(err)) {
+        this.invalidateToken();
+        await this.login(true);
+        return this.getDeviceParameters(deviceId, sn, false);
+      }
+      throw err;
+    }
+  }
 }
