@@ -3,6 +3,7 @@
   <h1>Livoltek Open</h1>
   <p><strong>Real-time solar inverter monitoring, 3D architectural digital twin, and energy analytics for Livoltek hybrid systems — no Home Assistant, no relay servers, and no fabricated data.</strong></p>
   <p>
+    <a href="https://livoltek.agnific.com/"><img src="https://img.shields.io/badge/Live_App-livoltek.agnific.com-10B981?style=flat" alt="Live App" /></a>
     <img src="https://img.shields.io/badge/version-2.1.0-3B82F6" alt="Version 2.1.0" />
     <img src="https://img.shields.io/badge/Node.js-22%2B-339933?logo=node.js&logoColor=white" alt="Node.js 22+" />
     <img src="https://img.shields.io/badge/TypeScript-5.7-3178C6?logo=typescript&logoColor=white" alt="TypeScript 5.7" />
@@ -10,7 +11,49 @@
     <img src="https://img.shields.io/badge/PWA-Installable-10B981" alt="Installable PWA" />
     <img src="https://img.shields.io/badge/license-MIT-64748B" alt="MIT License" />
   </p>
+  <p>
+    <strong>Try it live:</strong> <a href="https://livoltek.agnific.com/">https://livoltek.agnific.com/</a> &nbsp;·&nbsp; Sign in with your own <em>My Livoltek</em> account (100% stateless — zero credentials stored on any server).
+  </p>
+  <br />
+  <img src="screens/01-overview-3d-day.png" alt="Livoltek Open — 3D Architectural Digital Twin & Live Power Timeline" width="100%" />
 </div>
+
+---
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <strong>3D Digital Twin &amp; Live Overview</strong><br />
+      <img src="screens/01-overview-3d-day.png" alt="3D Digital Twin Overview" width="100%" />
+    </td>
+    <td width="50%" align="center">
+      <strong>Interactive 2D Electrical Schematic</strong><br />
+      <img src="screens/02-schematic-2d.png" alt="Interactive 2D Schematic" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <strong>Energy Analytics, Sankey &amp; Hourly Load</strong><br />
+      <img src="screens/03-analytics-sankey.png" alt="Energy Analytics & Sankey" width="100%" />
+    </td>
+    <td width="50%" align="center">
+      <strong>PKR Peak / Off-Peak Tariff &amp; Cost Engine</strong><br />
+      <img src="screens/04-cost-tariffs-pkr.png" alt="Cost and Tariffs" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <strong>Deep Diagnostics &amp; Live Protection Registers</strong><br />
+      <img src="screens/05-diagnostics-registers.png" alt="Diagnostics and Protection Registers" width="100%" />
+    </td>
+    <td width="50%" align="center">
+      <strong>Mobile-First Installable PWA</strong><br />
+      <img src="screens/06-mobile-pwa.png" alt="Mobile PWA" width="100%" />
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -159,7 +202,7 @@ node scripts/build_property_glb.mjs       # Re-exports binary .glb assets via GL
 - **Edge / Public Runtime**: Cloudflare Workers + Static Assets (`wrangler`, Web Crypto AES-256-GCM)
 - **Frontend**: React 18, TypeScript, Vite, Three.js (`r188`, `GLTFLoader`, custom GLSL), Framer Motion, Recharts, Lucide Icons
 - **Design System**: Token-driven CSS kit (`src/design/tokens.css`, `src/design/kit.css`) verified by automated tests
-- **Testing**: Vitest (87+ tests across normalizer, battery state, insights, Sankey, predictors, SQLite store, alerts, design tokens, and Worker routes)
+- **Testing**: Vitest (90 unit tests across normalizer, battery state, insights, Sankey, predictors, SQLite store, alerts, design tokens, and Worker routes)
 
 ---
 
