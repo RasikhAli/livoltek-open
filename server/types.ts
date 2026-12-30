@@ -26,6 +26,17 @@ export interface AlertConfig {
   notifyOnStale: boolean;
   lowBatteryPct: number;
   cooldownMin: number;
+  dailyDigest?: boolean;
+  dailyDigestHour?: number;
+}
+
+export interface SavedDeviceEntry {
+  deviceId: string;
+  stationId: string;
+  siteName: string;
+  sn: string;
+  model: string;
+  templateId?: string;
 }
 
 export interface WeatherConfig {
@@ -52,12 +63,19 @@ export interface OutageEvent {
 
 export interface AlertEvent {
   id: string;
-  kind: 'outage_start' | 'outage_end' | 'low_battery' | 'fault_alarm' | 'stale_data' | 'test';
+  kind: 'outage_start' | 'outage_end' | 'low_battery' | 'fault_alarm' | 'stale_data' | 'daily_digest' | 'test';
   severity: 'critical' | 'warning' | 'info' | 'ok';
   title: string;
   body: string;
   ts: number;
   webhookSent?: boolean;
+}
+
+export interface HourlyForecastPoint {
+  timeIso: string;
+  hourLabel: string;
+  irradianceWm2: number;
+  cloudCoverPct: number | null;
 }
 
 export interface WeatherSnapshot {
@@ -68,6 +86,7 @@ export interface WeatherSnapshot {
   condition: string;
   fetchedAt: number;
   locationLabel: string | null;
+  forecast24h?: HourlyForecastPoint[];
 }
 
 export interface StorageStats {
@@ -112,6 +131,7 @@ export interface AppConfig {
   alerts: AlertConfig;
   weather: WeatherConfig;
   solarArray: ArrayConfig;
+  savedDevices?: SavedDeviceEntry[];
 }
 
 export interface SaveConfigInput extends Partial<Omit<AppConfig, 'tariff' | 'alerts' | 'weather' | 'solarArray'>> {
@@ -153,6 +173,7 @@ export interface PublicConfig {
   };
   weather: WeatherConfig;
   solarArray: ArrayConfig;
+  savedDevices?: SavedDeviceEntry[];
 }
 
 export type ConnectionStatus = 'connected' | 'degraded' | 'disconnected' | 'unconfigured';
@@ -191,6 +212,7 @@ export interface PowerCurvePoint {
   gridKw: number; // positive = import, negative = feed-in/export
   batteryKw: number; // positive = charge, negative = discharge
   socPct: number | null;
+  missing?: boolean;
 }
 
 export interface DailyHistoryPoint {
@@ -306,6 +328,7 @@ export interface DashboardSnapshot {
   battery: {
     socPct: number | null;
     powerKw: number | null;
+    powerSource?: 'inverter' | 'vi_calc';
     voltageV: number | null;
     currentA: number | null;
     bmsCapacityAh: number | null;

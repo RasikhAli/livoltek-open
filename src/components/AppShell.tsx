@@ -11,7 +11,7 @@ import {
   Settings,
   Sun,
 } from 'lucide-react';
-import type { DashboardSnapshot } from '../../server/types';
+import type { DashboardSnapshot, SavedDeviceEntry } from '../../server/types';
 import type { Theme } from '../hooks/useTheme';
 import { fmtCountdown, fmtRelativeTime } from '../lib/format';
 import { SNAP } from '../motion/seeds';
@@ -30,6 +30,8 @@ interface AppShellProps {
   onRefresh: () => void;
   onOpenSettings: () => void;
   onEnterKiosk?: () => void;
+  savedDevices?: SavedDeviceEntry[];
+  onSwitchDevice?: (deviceId: string) => void;
 }
 
 export function AppShell({
@@ -43,6 +45,8 @@ export function AppShell({
   onRefresh,
   onOpenSettings,
   onEnterKiosk,
+  savedDevices = [],
+  onSwitchDevice,
 }: AppShellProps) {
   const { connection, site, device, alarms } = snapshot;
 
@@ -84,7 +88,22 @@ export function AppShell({
               <BrandMark size={22} />
             </div>
             <div className="brand-copy">
-              <div className="brand-title">{site.name || 'Livoltek Open'}</div>
+              {savedDevices.length >= 2 && onSwitchDevice ? (
+                <select
+                  className="brand-switcher"
+                  aria-label="Switch inverter or site"
+                  value={snapshot.device.id}
+                  onChange={(e) => onSwitchDevice(e.target.value)}
+                >
+                  {savedDevices.map((d) => (
+                    <option key={d.deviceId} value={d.deviceId}>
+                      {d.siteName} · {d.model}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <div className="brand-title">{site.name || 'Livoltek Open'}</div>
+              )}
               <div className="brand-meta">
                 {device.model}
                 {device.ratedPowerKw !== null

@@ -197,7 +197,23 @@ app.post('/api/test-connection', async (req, res) => {
 app.post('/api/config', async (req, res) => {
   try {
     const body = req.body as SaveConfigInput;
-    currentConfig = saveConfig({ ...body, configured: true });
+    const prevSaved = currentConfig.savedDevices ?? [];
+    const deviceId = body.portalDeviceId || body.deviceId || currentConfig.portalDeviceId || currentConfig.deviceId;
+    let nextSaved = body.savedDevices ?? prevSaved;
+    if (deviceId && !nextSaved.some((d) => d.deviceId === deviceId)) {
+      nextSaved = [
+        ...nextSaved,
+        {
+          deviceId,
+          stationId: body.portalStationId || body.siteId || currentConfig.portalStationId || currentConfig.siteId,
+          siteName: body.siteName || currentConfig.siteName || 'Livoltek Site',
+          sn: body.deviceSn || currentConfig.deviceSn || '',
+          model: body.deviceModel || currentConfig.deviceModel || 'Livoltek Inverter',
+          templateId: body.portalTemplateId || currentConfig.portalTemplateId || '',
+        },
+      ];
+    }
+    currentConfig = saveConfig({ ...body, configured: true, savedDevices: nextSaved });
     await poller.reconfigure(currentConfig);
     res.json({
       ok: true,
@@ -209,6 +225,35 @@ app.post('/api/config', async (req, res) => {
       ok: false,
       error: err instanceof Error ? err.message : 'Failed to save configuration',
     });
+  }
+});
+
+app.post('/api/devices/switch', async (req, res) => {
+  try {
+    const { deviceId } = req.body as { deviceId?: string };
+    const target = (currentConfig.savedDevices ?? []).find((d) => d.deviceId === String(deviceId || ''));
+    if (!target) {
+      res.status(404).json({ ok: false, error: 'Saved device not found.' });
+      return;
+    }
+    currentConfig = saveConfig({
+      portalDeviceId: target.deviceId,
+      portalStationId: target.stationId,
+      portalTemplateId: target.templateId || '',
+      deviceId: target.deviceId,
+      siteId: target.stationId,
+      siteName: target.siteName,
+      deviceSn: target.sn,
+      deviceModel: target.model,
+    });
+    await poller.reconfigure(currentConfig);
+    res.json({
+      ok: true,
+      config: toPublicConfig(currentConfig),
+      snapshot: poller.getSnapshot(),
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Switch failed' });
   }
 });
 
@@ -257,6 +302,15 @@ app.post('/api/alerts/test', async (_req, res) => {
     res.json({ ok: true, event });
   } catch (err) {
     res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Test alert failed' });
+  }
+});
+
+app.post('/api/alerts/clear', (_req, res) => {
+  try {
+    const cleared = poller.clearAlerts();
+    res.json({ ok: true, cleared, snapshot: poller.getSnapshot() });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Clear alerts failed' });
   }
 });
 

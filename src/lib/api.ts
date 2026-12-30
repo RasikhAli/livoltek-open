@@ -146,3 +146,37 @@ export async function sendTestAlertApi(): Promise<{
   const res = await fetch('/api/alerts/test', { method: 'POST' });
   return (await res.json()) as { ok: boolean; event?: AlertEvent; error?: string };
 }
+
+export async function clearAlertsApi(): Promise<{
+  ok: boolean;
+  cleared?: number;
+  snapshot?: DashboardSnapshot;
+  error?: string;
+}> {
+  const res = await fetch('/api/alerts/clear', { method: 'POST' });
+  return (await res.json()) as {
+    ok: boolean;
+    cleared?: number;
+    snapshot?: DashboardSnapshot;
+    error?: string;
+  };
+}
+
+export async function switchDeviceApi(deviceId: string): Promise<{
+  ok: boolean;
+  config?: PublicConfig;
+  snapshot?: DashboardSnapshot;
+  error?: string;
+}> {
+  const res = await fetch('/api/devices/switch', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId }),
+  });
+  return (await res.json()) as {
+    ok: boolean;
+    config?: PublicConfig;
+    snapshot?: DashboardSnapshot;
+    error?: string;
+  };
+}

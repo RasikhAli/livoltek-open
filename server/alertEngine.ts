@@ -1,6 +1,6 @@
 import type { AlertConfig, AlertEvent, DashboardSnapshot } from './types';
 
-const STALE_THRESHOLD_MS = 5 * 60_000;
+const STALE_THRESHOLD_MS = 15 * 60_000; // Livoltek portal updates every ~5 min; avoid false 5m alerts
 
 export type WebhookSender = (url: string, event: AlertEvent) => Promise<boolean>;
 
@@ -42,10 +42,29 @@ export class AlertEngine {
   private initializedAlarms = false;
   private wasLowBattery = false;
   private wasStale = false;
+  private lastDigestDate = '';
   private sender: WebhookSender;
 
   constructor(sender: WebhookSender = defaultWebhookSender) {
     this.sender = sender;
+  }
+
+  seedFromHistory(alerts: AlertEvent[], currentSoc: number | null, lowThresholdPct: number): void {
+    const now = Date.now();
+    for (const a of alerts) {
+      const key =
+        a.kind === 'fault_alarm'
+          ? `fault:${(a.body.match(/Code\s+([^\s]+)/i)?.[1] ?? a.title)}`
+          : a.kind;
+      const prev = this.lastSentByKey.get(key) ?? 0;
+      if (a.ts > prev) this.lastSentByKey.set(key, a.ts);
+    }
+    if (currentSoc !== null && currentSoc <= lowThresholdPct) {
+      this.wasLowBattery = true;
+    }
+    // Suppress immediate stale re-alert if one fired within the cooldown window before restart
+    const lastStale = this.lastSentByKey.get('stale_data') ?? 0;
+    if (now - lastStale < 60 * 60_000) this.wasStale = true;
   }
 
   private canSend(key: string, cooldownMin: number, nowMs: number): boolean {
@@ -121,18 +140,17 @@ export class AlertEngine {
     }
     this.wasLowBattery = isLow;
 
-    // 3. New active fault alarms (never spam on initial startup load!)
+    // 3. New active fault alarms (key by alarm code to avoid timestamp-jitter spam)
     const activeFaults = snap.alarms.records.filter(
       (r) => r.status.toLowerCase() === 'active'
     );
-    const currentCodes = new Set(activeFaults.map((r) => `${r.code}:${r.time ?? ''}`));
+    const currentCodes = new Set(activeFaults.map((r) => r.code));
     if (!this.initializedAlarms) {
       this.seenActiveAlarmCodes = currentCodes;
       this.initializedAlarms = true;
     } else if (cfg.notifyOnFault) {
       for (const rec of activeFaults) {
-        const k = `${rec.code}:${rec.time ?? ''}`;
-        if (!this.seenActiveAlarmCodes.has(k)) {
+        if (!this.seenActiveAlarmCodes.has(rec.code)) {
           await push(
             'fault_alarm',
             rec.type.toLowerCase().includes('fault') ? 'critical' : 'warning',
@@ -178,11 +196,45 @@ export class AlertEngine {
     return ev;
   }
 
+  async maybeSendDailyDigest(
+    snap: DashboardSnapshot,
+    cfg: AlertConfig,
+    nowMs: number = Date.now()
+  ): Promise<AlertEvent | null> {
+    if (!cfg.dailyDigest || !cfg.webhookUrl) return null;
+    const d = new Date(nowMs);
+    const targetHour = cfg.dailyDigestHour ?? 22;
+    if (d.getHours() < targetHour) return null;
+    const dateKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    if (this.lastDigestDate === dateKey) return null;
+    this.lastDigestDate = dateKey;
+
+    const pv = snap.energyToday.pvYieldKwh ?? 0;
+    const ld = snap.energyToday.loadConsumptionKwh ?? 0;
+    const imp = snap.energyToday.gridImportKwh ?? 0;
+    const exp = snap.energyToday.gridExportKwh ?? 0;
+    const outagesToday = (snap.outages ?? []).filter((o) => {
+      const od = new Date(o.startedAt);
+      return od.getFullYear() === d.getFullYear() && od.getMonth() === d.getMonth() && od.getDate() === d.getDate();
+    }).length;
+    const ev: AlertEvent = {
+      id: `digest-${dateKey}-${nowMs}`,
+      kind: 'daily_digest',
+      severity: 'ok',
+      title: `Daily Solar Digest (${dateKey}) — ${snap.site.name}`,
+      body: `PV: ${pv.toFixed(2)} kWh · Load: ${ld.toFixed(2)} kWh · Grid In: ${imp.toFixed(2)} kWh · Feed-in: ${exp.toFixed(2)} kWh · Outages: ${outagesToday}`,
+      ts: nowMs,
+    };
+    ev.webhookSent = await this.sender(cfg.webhookUrl, ev);
+    return ev;
+  }
+
   reset(): void {
     this.lastSentByKey.clear();
     this.seenActiveAlarmCodes.clear();
     this.initializedAlarms = false;
     this.wasLowBattery = false;
     this.wasStale = false;
+    this.lastDigestDate = '';
   }
 }

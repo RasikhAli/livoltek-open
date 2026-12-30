@@ -24,6 +24,7 @@ import { PowerTimelineCard } from './components/PowerTimelineCard';
 import { SettingsDialog } from './components/SettingsDialog';
 import { useLiveDashboard } from './hooks/useLiveDashboard';
 import { useTheme } from './hooks/useTheme';
+import { switchDeviceApi } from './lib/api';
 import { fmtPower } from './lib/format';
 import { SILK } from './motion/seeds';
 import type { ScenePerfStats } from './scene/types';
@@ -47,8 +48,17 @@ export default function App() {
   } = useLiveDashboard();
 
   const { theme, toggleTheme } = useTheme();
-  const [activeTab, setActiveTab] = useState<NavTab>('overview');
+  const [activeTab, setActiveTab] = useState<NavTab>(() => {
+    try {
+      const p = new URLSearchParams(window.location.search).get('tab');
+      if (p === 'analytics' || p === 'cost' || p === 'diagnostics' || p === 'alarms') return p;
+    } catch {
+      // ignore
+    }
+    return 'overview';
+  });
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<'connection' | 'hardware' | 'alerts'>('connection');
   const [kioskMode, setKioskMode] = useState(false);
   const [perfStats, setPerfStats] = useState<ScenePerfStats | null>(null);
   const seenAlertIdsRef = useRef<Set<string>>(new Set());
@@ -157,6 +167,7 @@ export default function App() {
             <EnergyDigitalTwin
               snapshot={snapshot}
               theme={theme}
+              panelCount={config?.solarArray?.panelCount}
               onPerfStats={setPerfStats}
               onJumpToAlarms={() => {
                 setKioskMode(false);
@@ -219,6 +230,17 @@ export default function App() {
         onRefresh={manualRefresh}
         onOpenSettings={() => setSettingsOpen(true)}
         onEnterKiosk={() => setKioskMode(true)}
+        savedDevices={config?.savedDevices}
+        onSwitchDevice={async (devId) => {
+          const res = await switchDeviceApi(devId);
+          if (res.ok && res.snapshot) {
+            setSnapshot(res.snapshot);
+            if (res.config) setConfig(res.config);
+            showToast('Switched inverter', 'ok');
+          } else {
+            showToast(res.error || 'Could not switch inverter', 'error');
+          }
+        }}
       />
 
       <main className="main-wrap">
@@ -317,6 +339,7 @@ export default function App() {
                 replaySample={replaySample}
                 onPerfStats={setPerfStats}
                 onJumpToAlarms={() => setActiveTab('alarms')}
+                onJumpToDiagnostics={() => setActiveTab('diagnostics')}
               />
 
               <PowerTimelineCard
@@ -337,6 +360,10 @@ export default function App() {
                 snapshot={snapshot}
                 config={config}
                 onOpenCost={() => setActiveTab('cost')}
+                onOpenSettingsTab={(tab) => {
+                  setSettingsInitialTab(tab);
+                  setSettingsOpen(true);
+                }}
               />
             </motion.div>
           )}
@@ -362,18 +389,25 @@ export default function App() {
 
           {activeTab === 'alarms' && (
             <motion.div key="alarms" {...SILK.view}>
-              <AlarmsView snapshot={snapshot} />
+              <AlarmsView
+                snapshot={snapshot}
+                onAlertsCleared={(next) => {
+                  setSnapshot(next);
+                  showToast('Notification log cleared', 'ok');
+                }}
+              />
             </motion.div>
           )}
         </AnimatePresence>
 
         <footer className="app-footer">
-          Livoltek Open · {snapshot.mode === 'portal' ? 'My Livoltek Portal' : 'Open API'} · Real-time SSE auto-sync · Architectural 3D Twin
+          Livoltek Open · {snapshot.mode === 'portal' ? 'My Livoltek Portal' : 'Open API'} · {snapshot.storage?.backend === 'sqlite' ? 'Real-time SSE + SQLite' : 'Live auto-sync'} · Architectural 3D Twin
         </footer>
       </main>
 
       <SettingsDialog
         open={settingsOpen}
+        initialTab={settingsInitialTab}
         onClose={() => setSettingsOpen(false)}
         onSaved={(next, nextCfg) => {
           setSnapshot(next);

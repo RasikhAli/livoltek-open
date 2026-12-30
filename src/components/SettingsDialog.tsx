@@ -82,6 +82,8 @@ export function SettingsDialog({
   const [notifyStale, setNotifyStale] = useState(true);
   const [lowBatPct, setLowBatPct] = useState('25');
   const [cooldownMin, setCooldownMin] = useState('15');
+  const [dailyDigest, setDailyDigest] = useState(false);
+  const [dailyDigestHour, setDailyDigestHour] = useState('22');
 
   const [weatherEnabled, setWeatherEnabled] = useState(false);
   const [lat, setLat] = useState('');
@@ -105,6 +107,8 @@ export function SettingsDialog({
     setNotifyStale(cfg.alerts?.notifyOnStale ?? true);
     setLowBatPct(String(cfg.alerts?.lowBatteryPct ?? 25));
     setCooldownMin(String(cfg.alerts?.cooldownMin ?? 15));
+    setDailyDigest(Boolean(cfg.alerts?.dailyDigest));
+    setDailyDigestHour(String(cfg.alerts?.dailyDigestHour ?? 22));
     setWebhookUrl('');
 
     setWeatherEnabled(Boolean(cfg.weather?.enabled));
@@ -204,6 +208,8 @@ export function SettingsDialog({
           notifyOnStale: notifyStale,
           lowBatteryPct: Math.max(5, Math.min(95, Number(lowBatPct) || 25)),
           cooldownMin: Math.max(1, Math.min(240, Number(cooldownMin) || 15)),
+          dailyDigest,
+          dailyDigestHour: Math.max(0, Math.min(23, Number(dailyDigestHour) || 22)),
         },
         weather: {
           enabled: weatherEnabled,
@@ -438,6 +444,16 @@ export function SettingsDialog({
                   <label htmlFor="cooldownMin">Alert Cooldown (minutes)</label>
                   <input id="cooldownMin" type="number" min="1" max="240" value={cooldownMin} onChange={(e) => setCooldownMin(e.target.value)} />
                 </div>
+              </div>
+
+              <div className="form-grid form-grid--2" style={{ alignItems: 'center' }}>
+                <ToggleRow id="daily-digest" checked={dailyDigest} label="Nightly webhook digest" onChange={setDailyDigest} />
+                {dailyDigest && (
+                  <div className="field">
+                    <label htmlFor="digestHour">Digest Hour (0–23)</label>
+                    <input id="digestHour" type="number" min="0" max="23" value={dailyDigestHour} onChange={(e) => setDailyDigestHour(e.target.value)} />
+                  </div>
+                )}
               </div>
 
               <div className="field">

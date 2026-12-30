@@ -83,24 +83,41 @@ export function useLiveDashboard() {
     void loadSnapshot();
     void loadConfig();
 
+    let cancelled = false;
     let streamActive = false;
-    const es = new EventSource('/api/stream');
-    es.onopen = () => {
-      streamActive = true;
-    };
-    es.onmessage = (evt) => {
-      streamActive = true;
+    let es: EventSource | null = null;
+
+    const startStreamIfSupported = async () => {
       try {
-        const data = JSON.parse(evt.data) as DashboardSnapshot;
-        applySnapshot(data);
-        setLoadError(null);
+        const res = await fetch('/api/health');
+        if (res.ok) {
+          const health = (await res.json()) as { stateless?: boolean };
+          // On stateless Cloudflare Workers, use clean HTTP polling without opening EventSource
+          if (health.stateless) return;
+        }
       } catch {
-        // Ignore malformed frame
+        // Fall through to SSE attempt
       }
+      if (cancelled) return;
+      es = new EventSource('/api/stream');
+      es.onopen = () => {
+        streamActive = true;
+      };
+      es.onmessage = (evt) => {
+        streamActive = true;
+        try {
+          const data = JSON.parse(evt.data) as DashboardSnapshot;
+          applySnapshot(data);
+          setLoadError(null);
+        } catch {
+          // Ignore malformed frame
+        }
+      };
+      es.onerror = () => {
+        streamActive = false;
+      };
     };
-    es.onerror = () => {
-      streamActive = false;
-    };
+    void startStreamIfSupported();
 
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
@@ -111,13 +128,14 @@ export function useLiveDashboard() {
 
     const pollId = window.setInterval(() => {
       if (!streamActive) void loadSnapshot();
-    }, 10_000);
+    }, 15_000);
     const clockId = window.setInterval(() => {
       setNowMs(Date.now());
     }, 1_000);
 
     return () => {
-      es.close();
+      cancelled = true;
+      es?.close();
       document.removeEventListener('visibilitychange', onVisibility);
       window.clearInterval(pollId);
       window.clearInterval(clockId);

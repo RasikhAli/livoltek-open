@@ -7,6 +7,7 @@ import type {
   ArrayConfig,
   AuthMode,
   PublicConfig,
+  SavedDeviceEntry,
   SaveConfigInput,
   ServerRegion,
   TariffConfig,
@@ -41,6 +42,8 @@ export const DEFAULT_ALERTS: AlertConfig = {
   notifyOnStale: true,
   lowBatteryPct: 25,
   cooldownMin: 15,
+  dailyDigest: false,
+  dailyDigestHour: 22,
 };
 
 export const DEFAULT_WEATHER: WeatherConfig = {
@@ -84,6 +87,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   alerts: { ...DEFAULT_ALERTS },
   weather: { ...DEFAULT_WEATHER },
   solarArray: { ...DEFAULT_ARRAY },
+  savedDevices: [],
 };
 
 function sanitizeTariff(raw?: Partial<TariffConfig>, base: TariffConfig = DEFAULT_TARIFF): TariffConfig {
@@ -159,7 +163,31 @@ function sanitizeAlerts(
     notifyOnStale: raw?.notifyOnStale !== undefined ? Boolean(raw.notifyOnStale) : base.notifyOnStale,
     lowBatteryPct: num(raw?.lowBatteryPct, base.lowBatteryPct, 5, 95),
     cooldownMin: num(raw?.cooldownMin, base.cooldownMin, 1, 240),
+    dailyDigest: raw?.dailyDigest !== undefined ? Boolean(raw.dailyDigest) : Boolean(base.dailyDigest),
+    dailyDigestHour: num(raw?.dailyDigestHour, base.dailyDigestHour ?? 22, 0, 23),
   };
+}
+
+function sanitizeSavedDevices(raw: unknown, fallback: SavedDeviceEntry[] = []): SavedDeviceEntry[] {
+  if (!Array.isArray(raw)) return fallback;
+  const seen = new Set<string>();
+  const out: SavedDeviceEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Partial<SavedDeviceEntry>;
+    const deviceId = String(rec.deviceId ?? '').trim();
+    if (!deviceId || seen.has(deviceId)) continue;
+    seen.add(deviceId);
+    out.push({
+      deviceId,
+      stationId: String(rec.stationId ?? '').trim(),
+      siteName: String(rec.siteName ?? '').trim() || 'Livoltek Site',
+      sn: String(rec.sn ?? '').trim(),
+      model: String(rec.model ?? '').trim() || 'Livoltek Inverter',
+      templateId: rec.templateId ? String(rec.templateId).trim() : '',
+    });
+  }
+  return out.slice(0, 20);
 }
 
 function sanitizeWeather(raw: Partial<WeatherConfig> | undefined, base: WeatherConfig): WeatherConfig {
@@ -264,6 +292,7 @@ export function loadConfig(): AppConfig {
       alerts: sanitizeAlerts(parsed.alerts, DEFAULT_ALERTS),
       weather: sanitizeWeather(parsed.weather, DEFAULT_WEATHER),
       solarArray: sanitizeArray(parsed.solarArray, DEFAULT_ARRAY),
+      savedDevices: sanitizeSavedDevices(parsed.savedDevices, []),
     };
   } catch {
     return { ...DEFAULT_CONFIG };
@@ -330,6 +359,10 @@ export function saveConfig(partial: SaveConfigInput): AppConfig {
     alerts: sanitizeAlerts(partial.alerts, current.alerts, Boolean(partial.clearWebhook)),
     weather: sanitizeWeather(partial.weather, current.weather),
     solarArray: sanitizeArray(partial.solarArray, current.solarArray),
+    savedDevices:
+      partial.savedDevices !== undefined
+        ? sanitizeSavedDevices(partial.savedDevices, current.savedDevices)
+        : current.savedDevices,
   };
 
   if (!fs.existsSync(DATA_DIR)) {
@@ -387,10 +420,13 @@ export function toPublicConfig(config: AppConfig): PublicConfig {
       notifyOnStale: config.alerts.notifyOnStale,
       lowBatteryPct: config.alerts.lowBatteryPct,
       cooldownMin: config.alerts.cooldownMin,
+      dailyDigest: Boolean(config.alerts.dailyDigest),
+      dailyDigestHour: config.alerts.dailyDigestHour ?? 22,
       hasWebhook: Boolean(config.alerts.webhookUrl),
       webhookHostMasked: maskWebhookHost(config.alerts.webhookUrl),
     },
     weather: config.weather,
     solarArray: config.solarArray,
+    savedDevices: config.savedDevices ?? [],
   };
 }

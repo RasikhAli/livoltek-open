@@ -93,6 +93,8 @@ export class LivoltekPoller {
   private lastWeekSampleAt = 0;
   private yesterdayCache: { date: string; fetchedAt: number; points: PowerCurvePoint[]; daily: DailyHistoryPoint | null } | null = null;
   private consecutiveFailures = 0;
+  private lastSlowEndpointsOk = 0;
+  private lastSlowEndpointsTotal = 0;
   private connection: ConnectionState;
   private listeners = new Set<(snapshot: DashboardSnapshot) => void>();
 
@@ -101,6 +103,14 @@ export class LivoltekPoller {
     this.connection = this.createInitialConnectionState(initialConfig);
     this.setupClients();
     this.loadPortalHistory();
+    const devId = this.activeDeviceKey();
+    if (devId) {
+      this.alertEngine.seedFromHistory(
+        this.historyStore.getAlerts(devId, 50),
+        null,
+        this.config.alerts.lowBatteryPct
+      );
+    }
     if (this.hasActiveClient()) {
       this.scheduleNext(100);
     }
@@ -320,6 +330,14 @@ export class LivoltekPoller {
       for (const a of alerts) {
         this.historyStore.recordAlert(devId, a);
       }
+      const digest = await this.alertEngine.maybeSendDailyDigest(
+        { ...snap, outages: this.historyStore.getOutages(devId, 40) },
+        this.config.alerts,
+        nowMs
+      );
+      if (digest) {
+        this.historyStore.recordAlert(devId, digest);
+      }
     } catch {
       // Non-fatal
     }
@@ -419,6 +437,12 @@ export class LivoltekPoller {
 
   getAlerts(): AlertEvent[] {
     return this.historyStore.getAlerts(this.activeDeviceKey(), 100);
+  }
+
+  clearAlerts(): number {
+    const cleared = this.historyStore.clearAlerts(this.activeDeviceKey());
+    this.emitSnapshot();
+    return cleared;
   }
 
   getStorageStats(): StorageStats {
@@ -578,8 +602,18 @@ export class LivoltekPoller {
       this.savePortalHistory();
     }
 
-    this.connection.endpointsOk = okCount;
-    this.connection.endpointsTotal = tasks.length;
+    if (includeSlow) {
+      this.lastSlowEndpointsOk = okCount;
+      this.lastSlowEndpointsTotal = tasks.length;
+    }
+    // Always surface the richest endpoint health count (slow poll covers info+params+alarms+daySample)
+    if (!includeSlow && this.lastSlowEndpointsTotal > tasks.length && okCount === tasks.length) {
+      this.connection.endpointsOk = this.lastSlowEndpointsOk;
+      this.connection.endpointsTotal = this.lastSlowEndpointsTotal;
+    } else {
+      this.connection.endpointsOk = okCount;
+      this.connection.endpointsTotal = tasks.length;
+    }
     this.connection.tokenExpiresAt = this.portalClient.tokenExpiresAt;
 
     if (okCount > 0) {

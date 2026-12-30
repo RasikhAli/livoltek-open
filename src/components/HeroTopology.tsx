@@ -14,7 +14,7 @@ import type { DashboardSnapshot } from '../../server/types';
 import { fmtDuration, fmtNum, fmtPower, fmtPowerParts } from '../lib/format';
 import { SpotlightSurface } from './SpotlightSurface';
 
-type NodeId = 'pv' | 'grid' | 'load' | 'battery';
+type NodeId = 'pv' | 'grid' | 'load' | 'battery' | 'inverter';
 
 interface HeroTopologyProps {
   snapshot: DashboardSnapshot;
@@ -163,6 +163,29 @@ export function HeroTopology({ snapshot, onJumpToAlarms, embedded = false }: Her
         ],
       };
     }
+    if (selected === 'inverter') {
+      const inKw =
+        (pvActive ? powerFlow.pvKw : 0) +
+        (gridActive && !gridExporting ? powerFlow.gridKw : 0) +
+        (batActive && !batCharging ? powerFlow.batteryKw : 0);
+      const outKw =
+        (loadActive ? powerFlow.loadKw : 0) +
+        (gridActive && gridExporting ? powerFlow.gridKw : 0) +
+        (batActive && batCharging ? powerFlow.batteryKw : 0);
+      const deltaW = Math.round((inKw - outKw) * 1000);
+      const effPct = inKw >= 0.08 ? Math.min(100, Math.round((outKw / inKw) * 100)) : null;
+      return {
+        title: `${device.model || 'Hybrid Inverter'} Core`,
+        subtitle: `Status: ${device.runningStatus}${effPct !== null ? ` · Est. efficiency ${effPct}%` : ''}`,
+        dotColor: isOffGrid ? 'var(--state-warn)' : 'var(--state-ok)',
+        metrics: [
+          { label: 'Total Input', val: fmtPower(inKw) },
+          { label: 'Total Output', val: fmtPower(outKw) },
+          { label: 'Unaccounted / Loss', val: `${deltaW >= 0 ? '' : '-'}${Math.abs(deltaW)} W` },
+          { label: 'Temperature', val: device.inverterTempC !== null ? `${fmtNum(device.inverterTempC, 1)} °C` : '—' },
+        ],
+      };
+    }
     return {
       title: isOffGrid ? 'Home Load (EPS Backup)' : 'Home Load',
       subtitle: loadActive
@@ -285,7 +308,16 @@ export function HeroTopology({ snapshot, onJumpToAlarms, embedded = false }: Her
             )}
 
             {/* CENTER: INVERTER HUB */}
-            <g transform="translate(306, 118)">
+            <g
+              transform="translate(306, 118)"
+              role="button"
+              tabIndex={0}
+              aria-label={`Inspect inverter: ${device.runningStatus}`}
+              className={`topo-node ${selected === 'inverter' ? 'is-selected' : ''}`}
+              onClick={() => setSelected('inverter')}
+              onKeyDown={handleKeyNode('inverter')}
+              style={{ cursor: 'pointer' }}
+            >
               <rect
                 width="88"
                 height="84"

@@ -237,14 +237,14 @@ export function CostView({ snapshot, config, onConfigUpdated }: CostViewProps) {
           </section>
         </>
       ) : (
-        <div className="panel empty-state">
-          <Banknote size={30} color="var(--accent)" />
-          <div style={{ fontSize: 'var(--text-lg)', fontWeight: 700, color: 'var(--ink-primary)' }}>
-            Set Up Electricity Tariff Tracking
-          </div>
-          <p style={{ margin: 0, maxWidth: 520, fontSize: 'var(--text-sm)', lineHeight: 1.5 }}>
-            Enter your actual utility rate below (supports PKR and major currencies). Nothing is hardcoded, and cost tracking stays disabled until you enter your own rates.
-          </p>
+        <div className="notice-banner" aria-label="Tariff onboarding">
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
+            <Banknote size={18} color="var(--accent)" />
+            <span>
+              <strong>Set up electricity tariff tracking</strong> — enter your actual rate below (PKR &amp; major currencies supported). Nothing is hardcoded.
+            </span>
+          </span>
+          <span className="tag">Optional</span>
         </div>
       )}
 
@@ -374,16 +374,29 @@ export function CostView({ snapshot, config, onConfigUpdated }: CostViewProps) {
             </span>
           </div>
 
-          {/* 24-Hour Interactive Tariff Schedule Preview */}
+          {/* 24-Hour Interactive Tariff Schedule Preview (click any hour to adjust peak window!) */}
           <div style={{ marginTop: 12 }}>
-            <div className="tariff-timeline" role="img" aria-label="24-hour electricity tariff schedule">
+            <div className="tariff-timeline" role="group" aria-label="Interactive 24-hour electricity tariff schedule">
               {Array.from({ length: 24 }, (_, h) => {
                 const isPeak = peakEnabled && isHourInPeak(h, draftTariff.peakStartHour, draftTariff.peakEndHour);
                 return (
-                  <div
+                  <button
                     key={h}
+                    type="button"
                     className={`tariff-slot ${isPeak ? 'tariff-slot--peak' : ''}`}
-                    title={`${String(h).padStart(2, '0')}:00 — ${isPeak ? `Peak (${currency} ${draftTariff.peakRate || 0}/kWh)` : `Base (${currency} ${draftTariff.importRate || 0}/kWh)`}`}
+                    style={{ cursor: 'pointer', padding: 0 }}
+                    title={`${String(h).padStart(2, '0')}:00 — ${isPeak ? `Peak (${currency} ${draftTariff.peakRate || 0}/kWh)` : `Base (${currency} ${draftTariff.importRate || 0}/kWh)`} · Click to set peak start/end`}
+                    onClick={() => {
+                      if (!peakEnabled) {
+                        setPeakEnabled(true);
+                        setPeakStartHour(String(h));
+                        setPeakEndHour(String((h + 4) % 24));
+                      } else if (Math.abs(h - draftTariff.peakStartHour) <= Math.abs(h - draftTariff.peakEndHour)) {
+                        setPeakStartHour(String(h));
+                      } else {
+                        setPeakEndHour(String((h + 1) % 24));
+                      }
+                    }}
                   />
                 );
               })}
@@ -395,6 +408,9 @@ export function CostView({ snapshot, config, onConfigUpdated }: CostViewProps) {
               <span>18:00</span>
               <span>23:00</span>
             </div>
+            <p className="field-hint" style={{ margin: '6px 0 0' }}>
+              Click any hour slot above to adjust the peak window.
+            </p>
           </div>
 
           {peakEnabled && (

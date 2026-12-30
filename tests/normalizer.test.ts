@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_CONFIG } from '../server/configStore';
 import {
   buildDashboardSnapshot,
+  buildPortalSnapshot,
   parseBatteryLimits,
+  parsePortalDaySample,
   parsePvStrings,
   resolveBatteryDirection,
   resolveBatterySoc,
@@ -221,5 +223,97 @@ describe('parseBatteryLimits', () => {
     const limits = parseBatteryLimits(null, 15, false);
     expect(limits.source).toBe('config');
     expect(limits.activeCutoffSocPct).toBe(15);
+  });
+});
+
+describe('Round 2 normalizer hardening', () => {
+  it('marks dropout slots with missing=true in parsePortalDaySample', () => {
+    const base = '2026-12-30';
+    const mk = (hhmm: string, value: number | null, original: boolean) => ({
+      datetime: `${base} ${hhmm}:00`,
+      value,
+      original,
+    });
+    const series = {
+      0: [mk('12:00', 0.5, true), mk('12:05', 0, false), mk('12:10', 0.8, true)],
+      1: [mk('12:00', 2.1, true), mk('12:05', 0, false), mk('12:10', 2.0, true)],
+      2: [mk('12:00', 1.2, true), mk('12:05', 0, false), mk('12:10', 1.1, true)],
+      3: [mk('12:00', 0.0, true), mk('12:05', 0, false), mk('12:10', 0.0, true)],
+      6: [mk('12:00', 88, true), mk('12:05', null, false), mk('12:10', 86, true)],
+    };
+    const { points } = parsePortalDaySample(series, Date.parse(`${base}T12:15:00`), true);
+    expect(points).toHaveLength(3);
+    expect(points[0].missing).toBeUndefined();
+    expect(points[1].missing).toBe(true);
+    expect(points[1].socPct).toBeNull();
+    expect(points[2].missing).toBeUndefined();
+  });
+
+  it('derives battery power via BMS V×I fallback when batteryActivePower reports 0', () => {
+    const info: Record<string, unknown> = {
+      pvPower: 2.5,
+      pvPowerUnit: 'kW',
+      loadActivePower: 1.5,
+      loadActivePowerUnit: 'kW',
+      batteryActivePower: 0,
+      batteryActivePowerUnit: 'kW',
+      batteryVoltage: 53.8,
+      batteryVoltageUnit: 'V',
+      batteryCurrent: 14.7,
+      batteryCurrentUnit: 'A',
+      batteryRestSoc: 87,
+      batteryStatus: '0',
+    };
+    const snap = buildPortalSnapshot(
+      info,
+      [],
+      [],
+      [],
+      { ...DEFAULT_CONFIG, configured: true, authMode: 'portal', siteId: 'S-R2' },
+      okConn
+    );
+    expect(snap.battery.powerSource).toBe('vi_calc');
+    expect(snap.powerFlow.batteryKw).toBeCloseTo((53.8 * 14.7) / 1000, 3);
+    expect(snap.powerFlow.batteryDirection).toBe('charging');
+    expect(snap.powerFlow.batteryStatus).toBe('Charging');
+  });
+
+  it('handles negative BMS V×I fallback as discharging and skips fallback when inverter reports real power', () => {
+    const discharging = buildPortalSnapshot(
+      {
+        batteryActivePower: 0,
+        batteryActivePowerUnit: 'kW',
+        batteryVoltage: 51.0,
+        batteryVoltageUnit: 'V',
+        batteryCurrent: -10.0,
+        batteryCurrentUnit: 'A',
+      },
+      [],
+      [],
+      [],
+      { ...DEFAULT_CONFIG, configured: true, authMode: 'portal', siteId: 'S-R2' },
+      okConn
+    );
+    expect(discharging.battery.powerSource).toBe('vi_calc');
+    expect(discharging.powerFlow.batteryKw).toBeCloseTo(0.51, 3);
+    expect(discharging.powerFlow.batteryDirection).toBe('discharging');
+
+    const reported = buildPortalSnapshot(
+      {
+        batteryActivePower: 1.25,
+        batteryActivePowerUnit: 'kW',
+        batteryVoltage: 53.0,
+        batteryVoltageUnit: 'V',
+        batteryCurrent: 23.0,
+        batteryCurrentUnit: 'A',
+      },
+      [],
+      [],
+      [],
+      { ...DEFAULT_CONFIG, configured: true, authMode: 'portal', siteId: 'S-R2' },
+      okConn
+    );
+    expect(reported.battery.powerSource).toBe('inverter');
+    expect(reported.powerFlow.batteryKw).toBe(1.25);
   });
 });

@@ -32,7 +32,7 @@ interface EnergyPathRuntime {
 }
 
 const CAMERA_PRESETS: Record<CameraPresetId | 'house', { pos: THREE.Vector3; target: THREE.Vector3 }> = {
-  property: { pos: new THREE.Vector3(14.0, 9.2, 15.2), target: new THREE.Vector3(0.35, 1.85, -0.1) },
+  property: { pos: new THREE.Vector3(14.3, 9.5, 15.6), target: new THREE.Vector3(0.45, 1.48, -0.05) },
   house: { pos: new THREE.Vector3(4.8, 5.2, 9.8), target: new THREE.Vector3(-1.15, 2.2, -0.45) },
   solar: { pos: new THREE.Vector3(3.4, 7.6, 5.8), target: new THREE.Vector3(-0.22, 4.95, -0.55) },
   inverter: { pos: new THREE.Vector3(3.2, 2.15, 3.25), target: new THREE.Vector3(1.78, 1.42, 0.1) },
@@ -121,6 +121,12 @@ export class EnergySceneEngine {
   private invLcdLastKey = '';
   private nightStars: THREE.Points | null = null;
   private nightMoon: THREE.Mesh | null = null;
+  private cloudGroup: THREE.Group | null = null;
+  private rainLines: THREE.LineSegments | null = null;
+  private rainSpeed = 0;
+  private dynamicSolarGroup: THREE.Group | null = null;
+  private configuredPanelCount: number | null = null;
+  private baseSunIntensity = 2.65;
   private socBarFill: THREE.Mesh | null = null;
   private socBarMat: THREE.MeshStandardMaterial | null = null;
   private offGridTick: THREE.Mesh | null = null;
@@ -198,6 +204,7 @@ export class EnergySceneEngine {
 
     this.buildSkyDome();
     this.buildNightSkyElements();
+    this.buildWeatherEffects();
     this.buildGroundContactShadow();
     this.buildLights();
     this.buildSelectionRing();
@@ -305,6 +312,135 @@ export class EnergySceneEngine {
     moon.lookAt(0, 0, 0);
     this.nightMoon = moon;
     this.scene.add(moon);
+  }
+
+  private buildWeatherEffects(): void {
+    // Minimal architectural cloud puffs (ONLY shown when real Open-Meteo cloudCoverPct >= 25%)
+    const clouds = new THREE.Group();
+    clouds.visible = false;
+    const cloudMat = new THREE.MeshStandardMaterial({
+      color: 0xe6edf5,
+      roughness: 0.96,
+      metalness: 0,
+      transparent: true,
+      opacity: 0.72,
+    });
+    const puffSpecs: Array<[number, number, number, number]> = [
+      [-6.5, 11.4, -7.2, 1.05],
+      [-5.3, 11.7, -7.0, 0.85],
+      [-4.2, 11.3, -7.4, 0.75],
+      [4.5, 12.1, -9.0, 1.15],
+      [5.9, 12.4, -8.7, 0.9],
+      [7.1, 11.9, -9.1, 0.78],
+      [-1.2, 12.8, -11.5, 1.2],
+      [0.3, 13.0, -11.2, 0.95],
+    ];
+    const puffGeo = new THREE.IcosahedronGeometry(1, 2);
+    for (const [x, y, z, s] of puffSpecs) {
+      const m = new THREE.Mesh(puffGeo, cloudMat);
+      m.position.set(x, y, z);
+      m.scale.set(s * 1.45, s * 0.56, s * 0.95);
+      clouds.add(m);
+    }
+    this.cloudGroup = clouds;
+    this.scene.add(clouds);
+
+    // Subtle rain streaks (ONLY shown when real Open-Meteo weather code indicates rain/drizzle/storm)
+    const dropCount = 140;
+    const pos = new Float32Array(dropCount * 6);
+    for (let i = 0; i < dropCount; i++) {
+      const seed = (i + 1) * 19.31;
+      const rx = (Math.sin(seed * 41.7) * 0.5) * 15;
+      const rz = (Math.sin(seed * 27.3) * 0.5) * 13;
+      const ry = Math.abs(Math.sin(seed * 13.1)) * 11;
+      pos[i * 6] = rx;
+      pos[i * 6 + 1] = ry;
+      pos[i * 6 + 2] = rz;
+      pos[i * 6 + 3] = rx - 0.08;
+      pos[i * 6 + 4] = ry - 0.58;
+      pos[i * 6 + 5] = rz;
+    }
+    const rGeo = new THREE.BufferGeometry();
+    rGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    const rMat = new THREE.LineBasicMaterial({
+      color: 0x93c5fd,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+    });
+    const rain = new THREE.LineSegments(rGeo, rMat);
+    rain.visible = false;
+    this.rainLines = rain;
+    this.scene.add(rain);
+  }
+
+  private rebuildDynamicSolarPanels(count: number | null): void {
+    const glbSolar = this.deviceGroups.get('solar');
+    if (this.dynamicSolarGroup) {
+      this.dynamicSolarGroup.traverse((o) => {
+        if ((o as THREE.Mesh).geometry) (o as THREE.Mesh).geometry.dispose();
+      });
+      this.scene.remove(this.dynamicSolarGroup);
+      this.dynamicSolarGroup = null;
+    }
+    if (!count || count <= 0 || count === 10) {
+      if (glbSolar) glbSolar.visible = true;
+      return;
+    }
+    if (glbSolar) glbSolar.visible = false;
+
+    const clamped = Math.max(1, Math.min(24, Math.round(count)));
+    const group = new THREE.Group();
+    // Same roof deck footprint as GLB solar array
+    const cols = clamped <= 4 ? clamped : Math.min(6, Math.ceil(Math.sqrt(clamped * 1.6)));
+    const rows = Math.ceil(clamped / cols);
+    const totalW = Math.min(3.55, cols * 0.62);
+    const totalD = Math.min(2.2, rows * 0.92);
+    const pw = totalW / cols - 0.06;
+    const pd = totalD / rows - 0.08;
+    const frameMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.72, roughness: 0.35 });
+    const cellMat = this.solarMat ?? new THREE.MeshStandardMaterial({ color: 0x10213d, metalness: 0.65, roughness: 0.18 });
+    const legMat = new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.6, roughness: 0.45 });
+
+    const baseX = -0.22;
+    const baseY = 4.62;
+    const baseZ = -0.58;
+    let placed = 0;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        if (placed >= clamped) break;
+        const px = baseX - totalW / 2 + (c + 0.5) * (totalW / cols);
+        const pz = baseZ - totalD / 2 + (r + 0.5) * (totalD / rows);
+        const tilt = 0.24;
+        const pGroup = new THREE.Group();
+        pGroup.position.set(px, baseY + 0.36, pz);
+        pGroup.rotation.x = tilt;
+        pGroup.userData.deviceId = 'solar';
+
+        const frame = new THREE.Mesh(new THREE.BoxGeometry(pw, 0.036, pd), frameMat);
+        frame.castShadow = true;
+        frame.receiveShadow = true;
+        frame.userData.deviceId = 'solar';
+        pGroup.add(frame);
+
+        const cell = new THREE.Mesh(new THREE.PlaneGeometry(pw - 0.04, pd - 0.04), cellMat);
+        cell.rotation.x = -Math.PI / 2;
+        cell.position.y = 0.02;
+        cell.userData.deviceId = 'solar';
+        pGroup.add(cell);
+
+        group.add(pGroup);
+
+        // Simple rear/front galvanized strut legs grounded on concrete deck
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.36, 0.035), legMat);
+        leg.position.set(px, baseY + 0.18, pz - pd * 0.25);
+        leg.userData.deviceId = 'solar';
+        group.add(leg);
+        placed++;
+      }
+    }
+    this.dynamicSolarGroup = group;
+    this.scene.add(group);
   }
 
   private buildGroundContactShadow(): void {
@@ -656,10 +792,11 @@ export class EnergySceneEngine {
         mat.normalMap = pbr.solarNormal;
         mat.normalScale.set(0.5, 0.5);
         mat.roughnessMap = pbr.solarRough;
-        mat.roughness = 0.16;
-        mat.metalness = 0.7;
-        mat.color.setHex(0xffffff);
-        mat.emissive.setHex(0xffb547);
+        // Cool deep monocrystalline blue-black tint so daylight sun never washes panels brown
+        mat.roughness = 0.24;
+        mat.metalness = 0.42;
+        mat.color.setHex(0xb8d4ff);
+        mat.emissive.setHex(0x1d4ed8);
         mat.emissiveIntensity = 0;
         this.solarMat = mat;
       } else if (n === 'mat_inverter_face') {
@@ -746,6 +883,9 @@ export class EnergySceneEngine {
       this.scene.add(equipRoot);
 
       this.applyLightingAndTheme();
+      if (this.configuredPanelCount !== null) {
+        this.rebuildDynamicSolarPanels(this.configuredPanelCount);
+      }
       this.applySnapshot();
       this.callbacks.onLoaded?.();
     } catch (err) {
@@ -796,6 +936,7 @@ export class EnergySceneEngine {
 
     if (this.sunLight && this.hemiLight && this.rimLight) {
       if (this.lighting === 'night') {
+        this.baseSunIntensity = 1.25;
         this.sunLight.color.setHex(0x9bc4ff);
         this.sunLight.intensity = 1.25;
         this.sunLight.position.set(-8, 12, 8);
@@ -806,6 +947,7 @@ export class EnergySceneEngine {
         this.rimLight.intensity = 0.9;
         this.sconceLights.forEach((l) => (l.intensity = 4.2));
       } else if (this.lighting === 'golden') {
+        this.baseSunIntensity = 2.6;
         this.sunLight.color.setHex(0xffc07a);
         this.sunLight.intensity = 2.6;
         this.sunLight.position.set(13, 5.5, 8);
@@ -815,6 +957,7 @@ export class EnergySceneEngine {
         this.rimLight.intensity = 0.72;
         this.sconceLights.forEach((l) => (l.intensity = 2.0));
       } else if (this.lighting === 'morning') {
+        this.baseSunIntensity = 2.3;
         this.sunLight.color.setHex(0xffe1b8);
         this.sunLight.intensity = 2.3;
         this.sunLight.position.set(-12, 7.2, 8);
@@ -824,6 +967,7 @@ export class EnergySceneEngine {
         this.rimLight.intensity = 0.7;
         this.sconceLights.forEach((l) => (l.intensity = 0.6));
       } else {
+        this.baseSunIntensity = 2.65;
         this.sunLight.color.setHex(0xfffaf0);
         this.sunLight.intensity = 2.65;
         this.sunLight.position.set(11, 16, 10);
@@ -834,6 +978,7 @@ export class EnergySceneEngine {
         this.sconceLights.forEach((l) => (l.intensity = 0));
       }
     }
+    this.applyWeatherEffects();
 
     const loadActive =
       (this.snapshot?.powerFlow.loadKw ?? 0) > 0.02 ||
@@ -943,7 +1088,7 @@ export class EnergySceneEngine {
 
     if (this.solarMat) {
       this.solarMat.emissiveIntensity =
-        powerFlow.pvKw >= POWER_DEADBAND_KW ? Math.min(0.28, 0.05 + powerFlow.pvKw * 0.04) : 0;
+        powerFlow.pvKw >= POWER_DEADBAND_KW ? Math.min(0.18, 0.03 + powerFlow.pvKw * 0.03) : 0;
     }
 
     // Real inverter battery thresholds on cutaway rail
@@ -983,13 +1128,11 @@ export class EnergySceneEngine {
         p.targetIntensity = nonlinearIntensity(powerFlow.pvKw) * mul;
       } else if (p.id === 'gridToInv') {
         const exporting = powerFlow.gridDirection === 'exporting';
-        p.shaderMat.uniforms.uColor.value.setHex(exporting ? 0x42d392 : 0xf47786);
-        p.targetSpeed =
-          powerFlow.gridKw >= POWER_DEADBAND_KW && powerFlow.gridDirection !== 'idle'
-            ? (exporting ? -1 : 1) * nonlinearSpeed(powerFlow.gridKw)
-            : 0;
-        p.targetIntensity =
-          powerFlow.gridDirection !== 'idle' ? nonlinearIntensity(powerFlow.gridKw) * mul : 0;
+        const isIdle = powerFlow.gridDirection === 'idle' || powerFlow.gridKw < POWER_DEADBAND_KW;
+        // Neutral anodized slate when idle so the overhead drop cable doesn't look like a dark red stick
+        p.shaderMat.uniforms.uColor.value.setHex(isIdle ? 0x64748b : exporting ? 0x42d392 : 0xf47786);
+        p.targetSpeed = isIdle ? 0 : (exporting ? -1 : 1) * nonlinearSpeed(powerFlow.gridKw);
+        p.targetIntensity = isIdle ? 0 : nonlinearIntensity(powerFlow.gridKw) * mul;
       } else if (p.id === 'invToBat') {
         const charging = powerFlow.batteryDirection === 'charging';
         p.targetSpeed =
@@ -1018,9 +1161,47 @@ export class EnergySceneEngine {
     }
   }
 
+  private applyWeatherEffects(): void {
+    const w = this.snapshot?.weather ?? null;
+    const cloudPct = w?.cloudCoverPct ?? 0;
+    const code = w?.weatherCode ?? -1;
+    const isRain =
+      (code >= 51 && code <= 67) || (code >= 80 && code <= 82) || (code >= 95 && code <= 99);
+
+    if (this.sunLight) {
+      const dim = w ? Math.max(0.55, 1 - (cloudPct / 100) * 0.42) : 1;
+      this.sunLight.intensity = this.baseSunIntensity * dim;
+    }
+    if (this.cloudGroup) {
+      this.cloudGroup.visible = Boolean(w && cloudPct >= 25);
+      const col = this.lighting === 'night' ? 0x2c3c58 : this.lighting === 'golden' ? 0xe6b79c : 0xe6edf5;
+      const op = Math.min(0.88, 0.25 + (cloudPct / 100) * 0.6);
+      this.cloudGroup.traverse((o) => {
+        if ((o as THREE.Mesh).isMesh) {
+          const mat = (o as THREE.Mesh).material as THREE.MeshStandardMaterial;
+          mat.color.setHex(col);
+          mat.opacity = op;
+        }
+      });
+    }
+    if (this.rainLines) {
+      this.rainLines.visible = Boolean(w && isRain);
+      this.rainSpeed = isRain ? (code >= 63 || code >= 95 ? 11.5 : 8.5) : 0;
+    }
+  }
+
   updateSnapshot(snapshot: DashboardSnapshot): void {
     this.snapshot = snapshot;
+    this.applyWeatherEffects();
     this.applySnapshot();
+  }
+
+  setPanelCount(count: number | null): void {
+    if (this.configuredPanelCount === count) return;
+    this.configuredPanelCount = count;
+    if (this.deviceGroups.has('solar')) {
+      this.rebuildDynamicSolarPanels(count);
+    }
   }
 
   setEnvironmentMode(mode: EnvironmentMode): void {
@@ -1210,6 +1391,25 @@ export class EnergySceneEngine {
         this.flightGoalPos = null;
         this.flightGoalTarget = null;
       }
+    }
+
+    if (this.cloudGroup && this.cloudGroup.visible) {
+      this.cloudGroup.position.x = Math.sin(nowMs * 0.00008) * 1.4;
+    }
+
+    if (this.rainLines && this.rainLines.visible && this.rainSpeed > 0) {
+      const attr = this.rainLines.geometry.getAttribute('position') as THREE.BufferAttribute;
+      const arr = attr.array as Float32Array;
+      const drop = this.rainSpeed * dt;
+      for (let i = 0; i < arr.length; i += 6) {
+        arr[i + 1] -= drop;
+        arr[i + 4] -= drop;
+        if (arr[i + 1] < 0) {
+          arr[i + 1] += 11;
+          arr[i + 4] += 11;
+        }
+      }
+      attr.needsUpdate = true;
     }
 
     this.controls.update();

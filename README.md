@@ -1,47 +1,72 @@
-# Livoltek Open
-
-A standalone, **real-time solar inverter monitoring web app & installable PWA** for **Livoltek** hybrid systems — **no Home Assistant, no cloud relays, and no demo data**.
-
-Sign in directly with your **My Livoltek** account (or Livoltek Open API keys) to stream live telemetry, visualize your property as an interactive **3D architectural digital twin (`.glb` + PBR + GLSL energy trails)**, inspect **real inverter battery cutoff registers**, replay historical energy flows, and track estimated costs in PKR or any major currency.
-
----
-
-## Why This Exists
-
-The official *My Livoltek* app frequently disconnects, logs out, hides diagnostics, and reports incomplete daily counters on several hybrid models (including `GF1` series). **Livoltek Open** fixes that:
-
-- **Real-time automatic streaming (no manual refresh)** — Backend pushes live updates to the browser via Server-Sent Events (`/api/stream`), with configurable polling (default **10s**, down to **5s**) and instant re-sync on tab focus.
-- **Resilient session management** — Decodes JWT expiry, refreshes silently ahead of expiration, retries automatically on `token.expired` / HTTP `401` / `service_error`, retains last-known snapshots with clear stale/offline indicators, and uses exponential backoff on network hiccups.
-- **Hardware-accurate telemetry** — Pulls unrounded values (`isUseChangeUnit=false`), resolves frequency/grid fallbacks cleanly (`girdFrequency: 0` → `acFrequency`), integrates 5-minute station curves (`sample/getToCSample`) when daily counters report `0`, reads live **inverter protection registers** (`/hess-ota/device/operation/point/newInfo`), and uses exact signed percentage-point battery math (`currentSOC - applicableCutoff`).
-- **Zero fabricated data** — Missing fields render as `—`, `5 W` residual PV stays labeled `Residual`, bypassed VA loads render honestly as `VA`, inferred Sankey allocations are labeled `Inferred`, and electricity costs remain disabled until you enter your own rates.
+<div align="center">
+  <img src="public/icon.svg" alt="Livoltek Open logo" width="76" height="76" />
+  <h1>Livoltek Open</h1>
+  <p><strong>Real-time solar inverter monitoring, 3D architectural digital twin, and energy analytics for Livoltek hybrid systems — no Home Assistant, no relay servers, and no fabricated data.</strong></p>
+  <p>
+    <img src="https://img.shields.io/badge/version-2.1.0-3B82F6" alt="Version 2.1.0" />
+    <img src="https://img.shields.io/badge/Node.js-22%2B-339933?logo=node.js&logoColor=white" alt="Node.js 22+" />
+    <img src="https://img.shields.io/badge/TypeScript-5.7-3178C6?logo=typescript&logoColor=white" alt="TypeScript 5.7" />
+    <img src="https://img.shields.io/badge/Cloudflare_Workers-Ready-F38020?logo=cloudflare&logoColor=white" alt="Cloudflare Workers Ready" />
+    <img src="https://img.shields.io/badge/PWA-Installable-10B981" alt="Installable PWA" />
+    <img src="https://img.shields.io/badge/license-MIT-64748B" alt="MIT License" />
+  </p>
+</div>
 
 ---
 
-## Key Features
+## Why Livoltek Open Exists
 
-- **Persistent SQLite History & Automatic Grid Outage Log**: Uses Node 22 built-in `node:sqlite` (`data/livoltek-history.db`, **365-day retention**) for `Today | Yesterday | 7D | 30D | 90D | 1Y` curves, daily rollups, alerts, and automatic Mains ↔ Off-Grid/EPS outage tracking.
-- **Real-Time Browser Push & Webhook Alerts**: Opt-in native Browser Notifications + optional Discord/Slack/ntfy/JSON webhook URL (kept server-side, never echoed to browsers) with per-rule cooldowns and a **Test Alert** button.
-- **Optional Open-Meteo Weather & Solar Irradiance**: Free, keyless 15-minute cached weather context (`°C`, cloud cover %, `W/m²`), completely off until you enter your coordinates.
-- **Ambient Wall-Display Kiosk Mode**: Chrome-less fullscreen live 3D twin with live PV, Load, Battery SoC, and Grid KPI strip (`Escape` to exit).
-- **Interactive Architectural 3D Digital Twin**:
-  - Real binary glTF 2.0 assets (`public/models/pakistani_house.glb` & `public/models/solar_equipment.glb`) built with beveled parametric geometry and **23 lossless PBR textures** (albedo, Sobel tangent-space normal, roughness).
-  - Contemporary 2-story residential property (travertine cladding, recessed windows with warm interior glow, glass balcony balustrade, teak privacy louvers, rooftop parapet coping, mumty, ribbed water tank, split AC condensers, boundary walls, slatted gate, landscaping).
-  - Elevated `2×5` half-cut monocrystalline PERC solar array, wall-mounted hybrid inverter with **live dynamic LCD display & LED status bar**, modular 4-drawer LFP battery cabinet (toggleable **solid door** vs **cutaway** with recessed `20% / 50% / 90%` threshold ticks), and utility pole with bolted V-brace crossarms & finned transformer.
-  - Continuous **GLSL directional light-trail conduit shaders** (`15 W` deadband, nonlinear power speed, smooth direction reversal).
-  - Real GLSL sky dome with **Morning / Day / Golden Hour / Night** lighting (`Asia/Karachi` solar time or manual preview), subtle night **starfield & moon**, selectable quality tiers (`Auto | 2D Saver | Low | Balanced | High | Ultra`), clickable device focus, fullscreen mode, and a synced **2D schematic fallback**.
-- **Overview Cockpit**: 4-card Primary Telemetry Strip with inline SVG sparklines (`Solar PV`, `Home Load`, `Battery`, `Grid`), segmented Battery Reserve & Limits gauge showing exact signed margin vs active cutoff, Today's Energy Balance, and deterministic Rule-Based Insights.
-- **Historical Energy Replay**: Scrub and replay today's recorded 5-minute samples (`Play/Pause`, `1×/2×/4×`, instant **Return to Live**) directly synchronized with the 3D scene and sky lighting.
-- **Power Timeline & Exports**: `Today | Yesterday | 7 Days | 30 Days` selector, nighttime shading, zoom/pan `Brush`, separate `SoC %` axis, fullscreen `<dialog>`, and formula-safe **CSV export** (`/api/export/csv`).
-- **Analytics**: Self-sufficiency & solar self-consumption KPIs, interactive SVG **Sankey diagram** (`kWh / %`, hover highlighting, explicit `Inferred` badges), 24-hour load intensity heatmap, and multi-day balance chart.
-- **Cost & Tariffs**: Disabled by default (zero hardcoded prices). Supports **PKR** and 7 major currencies, net metering export credits, peak/off-peak windows with a **24-hour interactive schedule timeline**, daily solar generation goal, and live draft previews.
-- **Diagnostics & Alarms**: Health overview strip, active/residual MPPT strings, AC Grid & EPS backup (active kW + apparent VA), Battery & BMS + full live **Inverter Protection Registers**, historical mini-charts, masked/reveal toggle for serial numbers & station ID, collapsible 3D performance metrics, and grouped **Alarms Investigation Center** (real hardware alarms are never auto-suppressed).
-- **Mobile-First Installable PWA**: Dedicated responsive layouts (`360px` to ultrawide), 5-slot mobile bottom navigation, safe-area insets, static-shell offline Service Worker (`public/sw.js` never caches `/api/*`), and dynamic `theme-color`.
+The official *My Livoltek* app frequently disconnects, drops sessions, hides electrical diagnostics, and misreports daily counters on several hybrid models (including the `GF1` series). **Livoltek Open** connects directly to your **My Livoltek** account (or Livoltek Open API keys) and turns raw portal telemetry into a trustworthy, real-time monitoring console:
+
+- **Real-time automatic streaming (no manual refresh)** — Express backend pushes live updates over Server-Sent Events (`/api/stream`) with configurable polling (default `10s`, down to `5s`) and instant re-sync on tab focus. Stateless Cloudflare deployment auto-polls every `15s`.
+- **Resilient session lifecycle** — Decodes JWT expiry, refreshes silently ahead of expiration, retries on `token.expired` / HTTP `401` / `service_error`, keeps last-known readings clearly tagged as stale/offline, and backs off exponentially during network hiccups.
+- **Hardware-accurate telemetry** — Requests unrounded values (`isUseChangeUnit=false`), integrates 5-minute station curves when daily counters report `0`, reads live **inverter protection registers** (`/hess-ota/device/operation/point/newInfo`), derives battery power via BMS `V×I` fallback when `batteryActivePower` reports `0` (explicitly tagged `V×I calc`), breaks curves across communication gaps instead of flatlining at `0 kW`, and computes exact signed percentage-point battery margins (`currentSOC - applicableCutoff`).
+- **Zero fabricated data** — Missing sensors render as `—`, residual DC stays labeled `Residual`, bypassed VA loads display honestly as `VA`, inferred Sankey flows carry explicit `Inferred` badges, and electricity costs remain disabled until you enter your own rates.
+
+---
+
+## Core Capabilities
+
+### 1. Architectural 3D Digital Twin & 2D Schematic
+- **Binary glTF 2.0 assets + PBR pipeline**: Committed `public/models/pakistani_house.glb` and `public/models/solar_equipment.glb` with **23 lossless PBR textures** (albedo, tangent-space normal, roughness).
+- **Realistic residential site**: Two-story contemporary property (travertine cladding, recessed glowing windows, glass balcony balustrade, teak privacy louvers, rooftop parapet, mumty, ribbed water tank, split AC condensers, boundary walls, slatted gate, landscaping).
+- **Live equipment fidelity**: Elevated monocrystalline solar array with **configurable 1–24 panel count**, wall-mounted hybrid inverter with **live dynamic LCD display & LED status bar**, modular 4-drawer LFP battery cabinet (**solid door** or **transparent cutaway** with `20% / 50% / 90%` threshold markers), and utility pole with bolted crossarms & finned transformer.
+- **Shader-driven energy flows & atmosphere**: Continuous **GLSL directional light trails** (`15 W` deadband, nonlinear power speed, smooth direction reversal), real GLSL sky dome (**Morning / Day / Golden Hour / Night** with starfield & moon), optional **live Open-Meteo cloud cover & rain**, selectable quality tiers (`Auto | 2D Saver | Low | Balanced | High | Ultra`), clickable device focus, **Ambient Wall-Display Kiosk Mode** (`Escape` to exit), and a fully synced **2D SVG schematic**.
+
+### 2. Predictive Analytics & Real-World Utility
+- **Load-Shedding Pattern Tracker**: Learns recurring outage windows strictly from real logged Mains ↔ Off-Grid/EPS transitions in SQLite.
+- **Overnight Battery Survival Predictor**: Estimates remaining runtime through sunrise against your off-grid cutoff using configured usable kWh.
+- **Next 24h Solar Irradiance Forecast**: Hourly Open-Meteo radiation forecast (keyless, 15-minute cached; disabled until you enter coordinates).
+- **Energy Accounting & Sankey**: Interactive SVG Sankey (`kWh` / `%`, hover highlighting, explicit `Inferred` tags and **`Unallocated / Loss`** sink) plus largest-remainder rounding so `PV% + Battery% + Grid% === 100%`.
+- **Solar Yield Heatmap & Printable PDF Report**: `30D / 90D / 1Y` yield heatmap with intensity legend, `Today / Yesterday / 7D / 30D / 90D / 1Y` timelines, Historical Energy Replay (`Play/Pause`, `1×/2×/4×`, instant **Return to Live**), formula-safe CSV export (`/api/export/csv`), and a **printable Monthly PDF Report** (`@media print`).
+
+### 3. Tariff & Cost Engine
+- **Disabled by default** — zero hardcoded electricity prices or net-metering assumptions.
+- Supports **PKR** and 7 major currencies, **net metering export credits**, **peak / off-peak schedules** with a **clickable 24-hour interactive timeline**, monthly fixed charges, tax/adjustment percentages, billing cycle start day, daily solar generation goal, and live draft calculation previews.
+
+### 4. Proactive Alerts, Diagnostics & Multi-Device
+- **Multi-channel alerts**: Opt-in native **Browser Notifications** + optional **Discord / Slack / ntfy / JSON webhooks** (kept server-side, never echoed to browsers), cooldown protection, `15m` stale detection, fault-code deduplication, and an optional **nightly webhook summary digest**.
+- **Alarms Investigation Center**: Real hardware alarms are never auto-suppressed; includes search, severity filters, grouping, nighttime PV undervoltage context, and a **clearable local App Alert Log** (`Clear Log` clears only `alert_events`, preserving power curves and outage records).
+- **Deep Diagnostics & Multi-Device**: Health summary strip, scaled MPPT bars, AC Grid & EPS backup trends, labeled trend sparklines (`PV Power`, `Household Load`, `State of Charge (SoC %)`), BMS `V×I calc` provenance badge, full live inverter protection registers, masked/reveal toggle for serial numbers & station ID, and a **Multi-Device Switcher** (`POST /api/devices/switch`).
+
+---
+
+## Deployment Options
+
+| Feature | Local / Docker Self-Hosted | Cloudflare Workers (Public Multi-User) |
+| --- | --- | --- |
+| **Hosting Cost** | Your PC, Raspberry Pi, or VPS | Free tier (`100k req/day`) |
+| **Live Updates** | Server-Sent Events (`/api/stream`, `10s` default) | Stateless HTTP polling (`15s`) |
+| **Historical Archive** | **365-day SQLite** (`node:sqlite`, WAL mode) | Today + ~7-day Livoltek portal window |
+| **Outage & Alert Daemon** | 24/7 background tracking + webhooks + digest | Active only while browser tab is open |
+| **Credential Storage** | Local git-ignored `data/config.json` | Isolated `HttpOnly` cookie (AES-256-GCM if `SESSION_SECRET` set) |
+| **Database Required** | Embedded SQLite file (`./data`) | None (100% stateless) |
 
 ---
 
 ## Quick Start
 
-**Prerequisites:** Node.js 18+ (tested on Node 22)
+### Option 1 — Local Node.js (Prerequisites: Node.js 18+, recommended Node 22)
 
 ```bash
 git clone https://github.com/RasikhAli/livoltek-open.git
@@ -55,7 +80,7 @@ Open:
 - **Desktop:** `http://localhost:3456`
 - **Phone (same Wi-Fi):** `http://<your-computer-ip>:3456`
 
-### Docker (Recommended for Always-On History & Outage Logging)
+### Option 2 — Docker Compose (Recommended for Always-On SQLite History)
 
 ```bash
 docker compose up -d --build
@@ -63,38 +88,45 @@ docker compose up -d --build
 
 Persists `data/config.json` and `data/livoltek-history.db` on your host via `./data:/app/data`.
 
+### Option 3 — Cloudflare Workers Free Tier (Public Multi-User Edition)
+
+Deploys the stateless Worker (`cloudflare/worker.ts`) alongside the static Vite build (`dist/`). Zero server-side database and zero stored user credentials — every visitor signs in with their own *My Livoltek* account in an isolated `HttpOnly` cookie.
+
+```bash
+npx wrangler login
+npx wrangler secret put SESSION_SECRET   # Recommended: 32+ char random key to AES-GCM encrypt cookies
+npm run cf:deploy
+```
+
+To enable **automatic GitHub Actions deploys** on push to `main` (`.github/workflows/cloudflare-deploy.yml`), add these repository secrets in GitHub Settings:
+- `CLOUDFLARE_API_TOKEN`
+- `CLOUDFLARE_ACCOUNT_ID`
+
 ### Development Mode
 
 ```bash
 npm run dev
 ```
 
-Runs the Express API proxy (`:3456`) and Vite dev server (`:5173`) concurrently.
-
-### Rebuilding 3D Assets (Optional)
-
-The compiled `.glb` models and PBR textures are committed directly in `public/models/` so normal users do **not** need Python. If you want to customize them:
-
-```bash
-python scripts/generate_pbr_textures.py   # Regenerates 23 PBR maps (requires Pillow + NumPy)
-node scripts/build_property_glb.mjs       # Re-exports binary .glb assets via Three.js GLTFExporter
-```
+Runs the Express API proxy (`:3456`) and Vite dev server (`:5173`) concurrently with hot reload.
 
 ---
 
 ## Connecting Your Inverter
 
-1. **My Livoltek Account (Recommended)**: Choose your region (`International` or `Europe / EMEA`) and sign in with your *My Livoltek* email/phone and password (human-entered CAPTCHA is shown automatically if requested by Livoltek). Device ID, station ID, registers, alarms, and history are discovered dynamically.
-2. **Open API Keys**: Generate `userToken`, `secuid`, and `API Key` in your portal profile, paste into the **Open API Keys** tab, discover sites, and save.
+1. **My Livoltek Account (Recommended)**: Choose your region (`International` or `Europe / EMEA`) and sign in with your *My Livoltek* email/phone and password (human-entered CAPTCHA is rendered automatically if required by Livoltek). Device ID, station ID, registers, alarms, and history are discovered dynamically.
+2. **Open API Keys**: Generate `userToken`, `secuid`, and `API Key` in your portal profile, paste them into the **Open API Keys** tab, discover sites, and save.
 
 ---
 
-## Privacy & Security
+## Privacy & Security Architecture
 
-- **Local-only credentials**: Account identifiers, MD5 password hashes, API keys, tariffs, and rolling history stay strictly inside git-ignored `data/config.json` and `data/portal-history.json`.
-- **Read-only monitoring**: Never issues inverter write/control commands (`remote/control`).
-- **Hardened HTTP defaults**: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, `Cache-Control: no-store` on `/api/*`, formula-neutralized CSV exports, and strict `/api/*` bypass in `public/sw.js`.
-- **Local network deployment**: Run on your LAN or behind a VPN / authenticated reverse proxy — do **not** expose port `3456` directly to the public internet.
+- **No hardcoded credentials**: Source code and git history contain zero personal emails, passwords, API keys, inverter serial numbers, or webhook URLs.
+- **Strict `.gitignore` isolation**: `data/`, `.wrangler/`, `.dev.vars`, `.env*`, `*.db*`, and `*.sqlite*` are excluded from version control.
+- **Isolated Cloudflare sessions**: In the public Workers edition, credentials are never persisted in a database or shared across users; sessions live inside `HttpOnly`, `SameSite=Lax`, `Secure` cookies (AES-256-GCM encrypted when `SESSION_SECRET` is configured).
+- **Read-only monitoring**: Never calls inverter write or control endpoints (`remote/control`).
+- **Hardened HTTP & PWA defaults**: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, `Cache-Control: no-store` on `/api/*`, formula-safe CSV exports, webhook URL masking (`hasWebhook`, `webhookHostMasked`), and strict `/api/*` bypass in `public/sw.js`.
+- **Network safety**: For self-hosted deployments, keep port `3456` on your LAN, VPN, or authenticated reverse proxy rather than exposing it directly to the public internet.
 
 ---
 
@@ -102,26 +134,38 @@ node scripts/build_property_glb.mjs       # Re-exports binary .glb assets via Th
 
 | Command | Description |
 | --- | --- |
-| `npm run dev` | Run API proxy + Vite dev server with live reload |
+| `npm run dev` | Run Express API proxy + Vite dev server with live reload |
 | `npm run build` | Production Vite build + strict client & server `tsc` checks |
 | `npm start` | Start production server on port `3456` |
 | `npm test` | Run Vitest unit test suite |
-| `npm run typecheck` | Typecheck client and server with `tsc --noEmit` |
+| `npm run typecheck` | Typecheck client, server, and Cloudflare Worker (`tsc --noEmit`) |
+| `npm run cf:dev` | Build and preview the Cloudflare Workers edition locally via Wrangler |
+| `npm run cf:deploy` | Build and deploy to Cloudflare Workers + Static Assets |
+
+### Rebuilding 3D Assets (Optional)
+
+Compiled `.glb` assets and PBR textures are committed under `public/models/` so regular users do **not** need Python. To customize the architectural model:
+
+```bash
+python scripts/generate_pbr_textures.py   # Regenerates 23 PBR maps (Pillow + NumPy)
+node scripts/build_property_glb.mjs       # Re-exports binary .glb assets via GLTFExporter
+```
 
 ---
 
 ## Tech Stack
 
-- **Backend**: Node.js, Express, TypeScript (`tsx`), Server-Sent Events (SSE)
+- **Backend**: Node.js 22 (`node:sqlite` WAL store), Express, TypeScript (`tsx`), Server-Sent Events (SSE)
+- **Edge / Public Runtime**: Cloudflare Workers + Static Assets (`wrangler`, Web Crypto AES-256-GCM)
 - **Frontend**: React 18, TypeScript, Vite, Three.js (`r188`, `GLTFLoader`, custom GLSL), Framer Motion, Recharts, Lucide Icons
 - **Design System**: Token-driven CSS kit (`src/design/tokens.css`, `src/design/kit.css`) verified by automated tests
-- **Testing**: Vitest
+- **Testing**: Vitest (87+ tests across normalizer, battery state, insights, Sankey, predictors, SQLite store, alerts, design tokens, and Worker routes)
 
 ---
 
 ## Acknowledgments
 
-API contract knowledge informed by the open-source Livoltek community projects:
+API contract research informed by the open-source Livoltek community:
 - [`uhodav/ha_livoltek`](https://github.com/uhodav/ha_livoltek)
 - [`vokomarov/hass-livoltek-portal`](https://github.com/vokomarov/hass-livoltek-portal)
 - [`adamlonsdale/pylivoltek`](https://github.com/adamlonsdale/pylivoltek)

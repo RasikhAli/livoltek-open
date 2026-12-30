@@ -28,14 +28,16 @@ function MiniCurve({
   dataKey,
   color,
   unit,
+  label,
 }: {
   data: Array<Record<string, unknown>>;
   dataKey: string;
   color: string;
   unit: string;
+  label?: string;
 }) {
   if (data.length < 2) return null;
-  return (
+  const chart = (
     <div className="diag-spark">
       <ResponsiveContainer width="100%" height="100%">
         <LineChart data={data}>
@@ -65,6 +67,13 @@ function MiniCurve({
       </ResponsiveContainer>
     </div>
   );
+  if (!label) return chart;
+  return (
+    <div className="diag-spark-wrap">
+      <div className="diag-spark__label">{label}</div>
+      {chart}
+    </div>
+  );
 }
 
 export function DiagnosticsView({ snapshot, config, perfStats }: DiagnosticsViewProps) {
@@ -84,7 +93,12 @@ export function DiagnosticsView({ snapshot, config, perfStats }: DiagnosticsView
 
   const activeStrings = pvStrings.filter((s) => s.active);
   const inactiveStrings = pvStrings.filter((s) => !s.active);
-  const maxStringW = Math.max(100, ...activeStrings.map((s) => s.powerW ?? 0));
+  // Scale MPPT bars against configured array kWp or rated inverter kW — never against itself!
+  const capacityScaleW = Math.max(
+    1000,
+    (config?.solarArray?.installedKwp ?? device.ratedPowerKw ?? 6) * 1000,
+    ...activeStrings.map((s) => s.powerW ?? 0)
+  );
 
   const activePhases = acGrid.phases.filter(
     (p) => (p.voltageV !== null && p.voltageV > 0) || (p.currentA !== null && p.currentA > 0)
@@ -171,7 +185,7 @@ export function DiagnosticsView({ snapshot, config, perfStats }: DiagnosticsView
           ) : (
             <div className="kv-list" style={{ marginBottom: 12 }}>
               {activeStrings.map((str) => {
-                const pct = Math.min(100, ((str.powerW ?? 0) / maxStringW) * 100);
+                const pct = Math.min(100, ((str.powerW ?? 0) / capacityScaleW) * 100);
                 return (
                   <div key={str.index} style={{ padding: '10px 0', borderBottom: '1px solid var(--border-subtle)' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
@@ -196,7 +210,7 @@ export function DiagnosticsView({ snapshot, config, perfStats }: DiagnosticsView
             </div>
           )}
 
-          <MiniCurve data={recentCurve} dataKey="pvKw" color="var(--energy-solar)" unit="kW" />
+          <MiniCurve data={recentCurve} dataKey="pvKw" color="var(--energy-solar)" unit="kW" label="PV Power Trend (Today)" />
 
           {inactiveStrings.length > 0 && (
             <details className="disclosure" style={{ marginTop: 12 }}>
@@ -283,7 +297,7 @@ export function DiagnosticsView({ snapshot, config, perfStats }: DiagnosticsView
             </div>
           </div>
 
-          <MiniCurve data={recentCurve} dataKey="gridKw" color="var(--energy-export)" unit="kW" />
+          <MiniCurve data={recentCurve} dataKey="loadKw" color="var(--energy-load)" unit="kW" label="Household Load Trend (Today)" />
         </section>
 
         {/* 3. BATTERY & BMS + PROTECTION REGISTERS */}
@@ -309,7 +323,14 @@ export function DiagnosticsView({ snapshot, config, perfStats }: DiagnosticsView
               </span>
             </div>
             <div className="kv-row">
-              <span className="kv-label">Voltage / Current</span>
+              <span className="kv-label">
+                Voltage / Current
+                {battery.powerSource === 'vi_calc' && (
+                  <span className="tag tag--compact" title="Inverter omitted batteryActivePower; live power derived from BMS voltage × current">
+                    V×I calc
+                  </span>
+                )}
+              </span>
               <span className="kv-value">
                 {battery.voltageV !== null ? `${fmtNum(battery.voltageV, 1)} V` : '—'}
                 <span className="kv-unit">· {battery.currentA !== null ? `${fmtNum(battery.currentA, 2)} A` : '—'}</span>
@@ -360,7 +381,7 @@ export function DiagnosticsView({ snapshot, config, perfStats }: DiagnosticsView
             )}
           </div>
 
-          <MiniCurve data={recentCurve} dataKey="socPct" color="var(--energy-soc)" unit="%" />
+          <MiniCurve data={recentCurve} dataKey="socPct" color="var(--energy-soc)" unit="%" label="State of Charge (SoC %) Trend (Today)" />
 
           {battery.limits?.source === 'inverter' && (
             <>

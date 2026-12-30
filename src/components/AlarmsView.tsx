@@ -1,9 +1,11 @@
 import { useMemo, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Info, Layers, Search, ShieldAlert } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Info, Layers, Loader2, Search, ShieldAlert, Trash2 } from 'lucide-react';
 import type { AlarmRecord, DashboardSnapshot } from '../../server/types';
+import { clearAlertsApi } from '../lib/api';
 
 interface AlarmsViewProps {
   snapshot: DashboardSnapshot;
+  onAlertsCleared?: (snapshot: DashboardSnapshot) => void;
 }
 
 type Filter = 'all' | 'active' | 'cleared' | 'fault';
@@ -30,12 +32,26 @@ function explainAlarm(name: string): string | null {
   return null;
 }
 
-export function AlarmsView({ snapshot }: AlarmsViewProps) {
+export function AlarmsView({ snapshot, onAlertsCleared }: AlarmsViewProps) {
   const [filter, setFilter] = useState<Filter>('all');
   const [grouped, setGrouped] = useState(true);
   const [query, setQuery] = useState('');
+  const [clearing, setClearing] = useState(false);
+
+  const handleClearLog = async () => {
+    setClearing(true);
+    try {
+      const res = await clearAlertsApi();
+      if (res.ok && res.snapshot) {
+        onAlertsCleared?.(res.snapshot);
+      }
+    } finally {
+      setClearing(false);
+    }
+  };
 
   const records = snapshot.alarms.records;
+  const appAlerts = snapshot.recentAlerts ?? [];
   const activeCount = records.filter((r) => r.status.toLowerCase() === 'active').length;
   const faultCount = records.filter((r) => r.type.toLowerCase() === 'fault').length;
   const clearedCount = records.length - activeCount;
@@ -83,7 +99,8 @@ export function AlarmsView({ snapshot }: AlarmsViewProps) {
   }, [filtered]);
 
   return (
-    <section className="panel" aria-label="Alarms and Events">
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-5)' }}>
+      <section className="panel" aria-label="Alarms and Events">
       <div className="panel__head">
         <div>
           <h2 className="panel__title">
@@ -241,5 +258,62 @@ export function AlarmsView({ snapshot }: AlarmsViewProps) {
         </div>
       )}
     </section>
+
+      <section className="panel" aria-label="Local App Alert History">
+        <div className="panel__head">
+          <div>
+            <h2 className="panel__title">
+              <Info size={16} color="var(--accent)" />
+              App Alert &amp; Notification Log
+            </h2>
+            <p className="panel__sub">
+              Local events triggered by outage, low-battery, alarm, stale-data, or digest rules (stored in SQLite)
+            </p>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span className="tag tabular">{appAlerts.length} event{appAlerts.length === 1 ? '' : 's'}</span>
+            {appAlerts.length > 0 && (
+              <button
+                type="button"
+                className="btn btn--secondary btn--sm"
+                onClick={handleClearLog}
+                disabled={clearing}
+                title="Clear local notification history (never clears hardware inverter alarms)"
+              >
+                {clearing ? <Loader2 size={13} className="spin" /> : <Trash2 size={13} />}
+                Clear Log
+              </button>
+            )}
+          </div>
+        </div>
+
+        {appAlerts.length === 0 ? (
+          <div className="empty-state" style={{ padding: '20px 12px' }}>
+            No local notification events logged yet.
+          </div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {appAlerts.slice(0, 20).map((a) => (
+              <div
+                key={a.id}
+                className={`alarm-item ${a.severity === 'critical' ? 'alarm-item--fault' : a.severity === 'ok' ? 'alarm-item--cleared' : ''}`}
+                style={{ padding: '10px 14px 10px 18px' }}
+              >
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ fontWeight: 600, fontSize: 13, color: 'var(--ink-primary)' }}>{a.title}</div>
+                  <div style={{ fontSize: 12, color: 'var(--ink-secondary)', marginTop: 2 }}>{a.body}</div>
+                  <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 3 }} className="tabular">
+                    {new Date(a.ts).toLocaleString()}
+                  </div>
+                </div>
+                <span className={`tag tag--compact ${a.severity === 'critical' ? 'tag--danger' : a.severity === 'warning' ? 'tag--warn' : a.severity === 'ok' ? 'tag--ok' : ''}`}>
+                  {a.kind.replace('_', ' ')}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    </div>
   );
 }

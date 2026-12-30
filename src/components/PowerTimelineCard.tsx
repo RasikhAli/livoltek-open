@@ -26,18 +26,49 @@ interface PowerTimelineCardProps {
   replayActive?: boolean;
 }
 
+interface ChartDisplayPoint {
+  ts: number;
+  timeLabel: string;
+  pvKw: number | null;
+  loadKw: number | null;
+  gridKw: number | null;
+  batteryKw: number | null;
+  socPct: number | null;
+  isGap: boolean;
+}
+
 interface TooltipProps {
   active?: boolean;
   label?: string;
-  payload?: Array<{ name?: string; value?: number; color?: string; dataKey?: string }>;
+  payload?: Array<{
+    name?: string;
+    value?: number | null;
+    color?: string;
+    dataKey?: string;
+    payload?: ChartDisplayPoint;
+  }>;
 }
 
 function CurveTooltip({ active, label, payload }: TooltipProps) {
   if (!active || !payload || payload.length === 0) return null;
+  const isGap =
+    Boolean(payload[0]?.payload?.isGap) ||
+    payload.every((p) => p.value === null || p.value === undefined);
+  if (isGap) {
+    return (
+      <div className="chart-tooltip">
+        <div className="chart-tooltip__title">{label}</div>
+        <div style={{ color: 'var(--state-warn-ink)', fontSize: 11.5 }}>
+          No telemetry recorded (communication gap)
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="chart-tooltip">
       <div className="chart-tooltip__title">{label}</div>
       {payload.map((entry) => {
+        if (entry.value === null || entry.value === undefined) return null;
         const isSoc = entry.dataKey === 'socPct';
         const val = typeof entry.value === 'number' ? entry.value : 0;
         let text = entry.name || '';
@@ -146,6 +177,61 @@ export function PowerTimelineCard({
   const peakPv = points.reduce<PowerCurvePoint | null>((best, p) => (!best || p.pvKw > best.pvKw ? p : best), null);
   const peakLoad = points.reduce<PowerCurvePoint | null>((best, p) => (!best || p.loadKw > best.loadKw ? p : best), null);
 
+  // Derive honest display series with null breaks for missing/communication-dropout slots
+  // without mutating snapshot.powerCurve used by financial & predictor analytics.
+  const firstSocIdx = points.findIndex((p) => p.socPct !== null);
+  const chartPoints: ChartDisplayPoint[] = points.map((pt, idx) => {
+    const isZeroNullDropout =
+      firstSocIdx !== -1 &&
+      idx > firstSocIdx &&
+      pt.socPct === null &&
+      pt.pvKw === 0 &&
+      pt.loadKw === 0 &&
+      pt.gridKw === 0 &&
+      pt.batteryKw === 0;
+    const isGap = Boolean(pt.missing) || isZeroNullDropout;
+    if (isGap) {
+      return {
+        ts: pt.ts,
+        timeLabel: pt.timeLabel,
+        pvKw: null,
+        loadKw: null,
+        gridKw: null,
+        batteryKw: null,
+        socPct: null,
+        isGap: true,
+      };
+    }
+    return {
+      ts: pt.ts,
+      timeLabel: pt.timeLabel,
+      pvKw: pt.pvKw,
+      loadKw: pt.loadKw,
+      gridKw: pt.gridKw,
+      batteryKw: pt.batteryKw,
+      socPct: pt.socPct,
+      isGap: false,
+    };
+  });
+
+  // Detect contiguous gap runs (>= 2 consecutive dropout slots) to shade clearly on the timeline
+  const gapBands: Array<{ start: string; end: string }> = [];
+  let runStart: number | null = null;
+  for (let i = 0; i <= chartPoints.length; i++) {
+    const isG = i < chartPoints.length && chartPoints[i].isGap;
+    if (isG && runStart === null) {
+      runStart = i;
+    } else if (!isG && runStart !== null) {
+      if (i - runStart >= 2) {
+        gapBands.push({
+          start: chartPoints[runStart].timeLabel,
+          end: chartPoints[i - 1].timeLabel,
+        });
+      }
+      runStart = null;
+    }
+  }
+
   const renderChart = (height: number, withBrush: boolean) => {
     if (loading) {
       return <div className="skeleton" style={{ height }} />;
@@ -181,15 +267,15 @@ export function PowerTimelineCard({
 
     return (
       <ResponsiveContainer width="100%" height={height}>
-        <ComposedChart data={points} margin={{ top: 10, right: 10, left: -14, bottom: 0 }}>
+        <ComposedChart data={chartPoints} margin={{ top: 10, right: 18, left: -4, bottom: 4 }}>
           <defs>
             <linearGradient id="pvGrad2" x1="0" y1="0" x2="0" y2="1">
               <stop offset="5%" stopColor="var(--energy-solar)" stopOpacity={0.28} />
               <stop offset="95%" stopColor="var(--energy-solar)" stopOpacity={0.02} />
             </linearGradient>
             <linearGradient id="gridGrad2" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="5%" stopColor="var(--energy-export)" stopOpacity={0.2} />
-              <stop offset="95%" stopColor="var(--energy-export)" stopOpacity={0.02} />
+              <stop offset="5%" stopColor="var(--energy-import)" stopOpacity={0.18} />
+              <stop offset="95%" stopColor="var(--energy-import)" stopOpacity={0.02} />
             </linearGradient>
           </defs>
           <CartesianGrid stroke="var(--border-grid)" strokeDasharray="3 3" vertical={false} />
@@ -211,8 +297,18 @@ export function PowerTimelineCard({
               fillOpacity={0.45}
             />
           )}
-          <XAxis dataKey="timeLabel" stroke="var(--ink-muted)" fontSize={11} tickLine={false} axisLine={false} minTickGap={28} />
-          <YAxis yAxisId="kw" stroke="var(--ink-muted)" fontSize={11} tickLine={false} axisLine={false} />
+          {gapBands.map((band) => (
+            <ReferenceArea
+              key={`${band.start}-${band.end}`}
+              yAxisId="kw"
+              x1={band.start}
+              x2={band.end}
+              fill="var(--state-warn)"
+              fillOpacity={0.08}
+            />
+          ))}
+          <XAxis dataKey="timeLabel" stroke="var(--ink-muted)" fontSize={11} tickLine={false} axisLine={false} minTickGap={34} padding={{ left: 6, right: 14 }} />
+          <YAxis yAxisId="kw" stroke="var(--ink-muted)" fontSize={11} tickLine={false} axisLine={false} width={44} tickFormatter={(v) => `${v} kW`} />
           {showSoc && (
             <YAxis
               yAxisId="soc"
@@ -222,25 +318,26 @@ export function PowerTimelineCard({
               fontSize={11}
               tickLine={false}
               axisLine={false}
+              width={42}
               tickFormatter={(v) => `${v}%`}
             />
           )}
           <ReferenceLine yAxisId="kw" y={0} stroke="var(--border-strong)" />
           <Tooltip content={<CurveTooltip />} />
           {showPv && (
-            <Area yAxisId="kw" type="monotone" dataKey="pvKw" name="Solar PV" stroke="var(--energy-solar)" strokeWidth={2.1} fill="url(#pvGrad2)" dot={false} isAnimationActive={false} />
+            <Area yAxisId="kw" type="monotone" dataKey="pvKw" name="Solar PV" stroke="var(--energy-solar)" strokeWidth={2.1} fill="url(#pvGrad2)" dot={false} connectNulls={false} isAnimationActive={false} />
           )}
           {showLoad && (
-            <Line yAxisId="kw" type="monotone" dataKey="loadKw" name="Home Load" stroke="var(--energy-load)" strokeWidth={2} dot={false} isAnimationActive={false} />
+            <Line yAxisId="kw" type="monotone" dataKey="loadKw" name="Home Load" stroke="var(--energy-load)" strokeWidth={2} dot={false} connectNulls={false} isAnimationActive={false} />
           )}
           {showGrid && (
-            <Area yAxisId="kw" type="monotone" dataKey="gridKw" name="Grid" stroke="var(--energy-export)" strokeWidth={1.6} fill="url(#gridGrad2)" dot={false} isAnimationActive={false} />
+            <Area yAxisId="kw" type="monotone" dataKey="gridKw" name="Grid" stroke="var(--energy-import)" strokeWidth={1.65} fill="url(#gridGrad2)" dot={false} connectNulls={false} isAnimationActive={false} />
           )}
           {showBattery && (
-            <Line yAxisId="kw" type="monotone" dataKey="batteryKw" name="Battery" stroke="var(--energy-battery)" strokeWidth={1.6} strokeDasharray="4 3" dot={false} isAnimationActive={false} />
+            <Line yAxisId="kw" type="monotone" dataKey="batteryKw" name="Battery" stroke="var(--energy-battery)" strokeWidth={1.85} strokeDasharray="4 3" dot={false} connectNulls={false} isAnimationActive={false} />
           )}
           {showSoc && (
-            <Line yAxisId="soc" type="monotone" dataKey="socPct" name="Battery SoC" stroke="var(--energy-soc)" strokeWidth={1.8} dot={false} isAnimationActive={false} />
+            <Line yAxisId="soc" type="monotone" dataKey="socPct" name="Battery SoC" stroke="var(--energy-soc)" strokeWidth={1.9} dot={false} connectNulls={false} isAnimationActive={false} />
           )}
           {withBrush && points.length > 20 && (
             <Brush
@@ -339,7 +436,7 @@ export function PowerTimelineCard({
               <span className="kv-dot" style={{ background: 'var(--energy-load)' }} />Load
             </button>
             <button type="button" className={`toggle-btn ${showGrid ? 'is-active' : ''}`} onClick={() => setShowGrid((v) => !v)}>
-              <span className="kv-dot" style={{ background: 'var(--energy-export)' }} />Grid
+              <span className="kv-dot" style={{ background: 'var(--energy-import)' }} />Grid
             </button>
             <button type="button" className={`toggle-btn ${showBattery ? 'is-active' : ''}`} onClick={() => setShowBattery((v) => !v)}>
               <span className="kv-dot" style={{ background: 'var(--energy-battery)' }} />Battery

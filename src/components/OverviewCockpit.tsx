@@ -29,6 +29,7 @@ interface OverviewCockpitProps {
   replaySample?: PowerCurvePoint | null;
   onPerfStats: (stats: ScenePerfStats) => void;
   onJumpToAlarms: () => void;
+  onJumpToDiagnostics?: () => void;
 }
 
 function MiniSparkline({ values, color }: { values: number[]; color: string }) {
@@ -59,6 +60,7 @@ export function OverviewCockpit({
   replaySample = null,
   onPerfStats,
   onJumpToAlarms,
+  onJumpToDiagnostics,
 }: OverviewCockpitProps) {
   // When replaying a historical sample, project its real readings onto powerFlow & battery
   const effectiveSnapshot: DashboardSnapshot = replaySample
@@ -145,9 +147,18 @@ export function OverviewCockpit({
   const batDisKwh = Math.max(0, energyToday.batteryDischargeKwh ?? 0);
   const impKwh = Math.max(0, energyToday.gridImportKwh ?? 0);
   const mixTotal = pvKwh + batDisKwh + impKwh;
-  const pvPct = mixTotal > 0 ? (pvKwh / mixTotal) * 100 : 0;
-  const batPct = mixTotal > 0 ? (batDisKwh / mixTotal) * 100 : 0;
-  const impPct = mixTotal > 0 ? (impKwh / mixTotal) * 100 : 0;
+  // Largest-remainder rounding so PV% + Battery% + Grid% always equals exactly 100%
+  const rawShares = mixTotal > 0 ? [(pvKwh / mixTotal) * 100, (batDisKwh / mixTotal) * 100, (impKwh / mixTotal) * 100] : [0, 0, 0];
+  const roundedShares = rawShares.map(Math.floor);
+  if (mixTotal > 0) {
+    let rem = 100 - (roundedShares[0] + roundedShares[1] + roundedShares[2]);
+    const order = rawShares.map((v, i) => ({ i, frac: v - Math.floor(v) })).sort((a, b) => b.frac - a.frac);
+    for (let k = 0; k < order.length && rem > 0; k++) {
+      roundedShares[order[k].i] += 1;
+      rem -= 1;
+    }
+  }
+  const [pvPct, batPct, impPct] = roundedShares;
 
   const insights = generateInsights(effectiveSnapshot, config, replaySample?.ts ?? nowMs).slice(0, 3);
   const activeAlarms = alarms.records.filter((r) => r.status.toLowerCase() === 'active');
@@ -215,7 +226,19 @@ export function OverviewCockpit({
 
       {/* 1. PRIMARY 4-METRIC TELEMETRY STRIP (3-second comprehension!) */}
       <section className="telemetry-strip" aria-label="Primary real-time energy metrics">
-        <div className="metric-card">
+        <div
+          className={`metric-card ${onJumpToDiagnostics ? 'metric-card--interactive' : ''}`}
+          role={onJumpToDiagnostics ? 'button' : undefined}
+          tabIndex={onJumpToDiagnostics ? 0 : undefined}
+          onClick={() => onJumpToDiagnostics?.()}
+          onKeyDown={(e) => {
+            if (onJumpToDiagnostics && (e.key === 'Enter' || e.key === ' ')) {
+              e.preventDefault();
+              onJumpToDiagnostics();
+            }
+          }}
+          title="Open Diagnostics"
+        >
           <div className="metric-card__top">
             <span className="metric-card__label">
               <span className="metric-card__icon">
@@ -244,7 +267,19 @@ export function OverviewCockpit({
           </div>
         </div>
 
-        <div className="metric-card">
+        <div
+          className={`metric-card ${onJumpToDiagnostics ? 'metric-card--interactive' : ''}`}
+          role={onJumpToDiagnostics ? 'button' : undefined}
+          tabIndex={onJumpToDiagnostics ? 0 : undefined}
+          onClick={() => onJumpToDiagnostics?.()}
+          onKeyDown={(e) => {
+            if (onJumpToDiagnostics && (e.key === 'Enter' || e.key === ' ')) {
+              e.preventDefault();
+              onJumpToDiagnostics();
+            }
+          }}
+          title="Open Diagnostics"
+        >
           <div className="metric-card__top">
             <span className="metric-card__label">
               <span className="metric-card__icon">
@@ -284,7 +319,19 @@ export function OverviewCockpit({
           </div>
         </div>
 
-        <div className="metric-card">
+        <div
+          className={`metric-card ${onJumpToDiagnostics ? 'metric-card--interactive' : ''}`}
+          role={onJumpToDiagnostics ? 'button' : undefined}
+          tabIndex={onJumpToDiagnostics ? 0 : undefined}
+          onClick={() => onJumpToDiagnostics?.()}
+          onKeyDown={(e) => {
+            if (onJumpToDiagnostics && (e.key === 'Enter' || e.key === ' ')) {
+              e.preventDefault();
+              onJumpToDiagnostics();
+            }
+          }}
+          title="Open Diagnostics"
+        >
           <div className="metric-card__top">
             <span className="metric-card__label">
               <span className="metric-card__icon">
@@ -305,7 +352,10 @@ export function OverviewCockpit({
               )}
               <span className="metric-card__unit">{batParts.unit}</span>
             </span>
-            <MiniSparkline values={powerCurve.map((p) => p.socPct ?? 0)} color="var(--energy-soc)" />
+            <MiniSparkline
+              values={powerCurve.filter((p) => p.socPct !== null).map((p) => p.socPct as number)}
+              color="var(--energy-soc)"
+            />
           </div>
           <div className="metric-card__foot">
             <span>{powerFlow.batteryStatus}</span>
@@ -313,7 +363,19 @@ export function OverviewCockpit({
           </div>
         </div>
 
-        <div className="metric-card">
+        <div
+          className={`metric-card ${onJumpToDiagnostics ? 'metric-card--interactive' : ''}`}
+          role={onJumpToDiagnostics ? 'button' : undefined}
+          tabIndex={onJumpToDiagnostics ? 0 : undefined}
+          onClick={() => onJumpToDiagnostics?.()}
+          onKeyDown={(e) => {
+            if (onJumpToDiagnostics && (e.key === 'Enter' || e.key === ' ')) {
+              e.preventDefault();
+              onJumpToDiagnostics();
+            }
+          }}
+          title="Open Diagnostics"
+        >
           <div className="metric-card__top">
             <span className="metric-card__label">
               <span className="metric-card__icon">
@@ -337,7 +399,10 @@ export function OverviewCockpit({
               )}
               <span className="metric-card__unit">{gridParts.unit}</span>
             </span>
-            <MiniSparkline values={powerCurve.map((p) => p.gridKw)} color="var(--energy-export)" />
+            <MiniSparkline
+              values={powerCurve.map((p) => p.gridKw)}
+              color={powerFlow.gridDirection === 'exporting' ? 'var(--energy-export)' : 'var(--energy-import)'}
+            />
           </div>
           <div className="metric-card__foot">
             <span>In: {fmtNum(energyToday.gridImportKwh, 1)} · Out: {fmtNum(energyToday.gridExportKwh, 1)} kWh</span>
@@ -357,6 +422,7 @@ export function OverviewCockpit({
           <EnergyDigitalTwin
             snapshot={effectiveSnapshot}
             theme={theme}
+            panelCount={config?.solarArray?.panelCount}
             replayHourFloat={replayHourFloat}
             isReplay={Boolean(replaySample)}
             onPerfStats={onPerfStats}

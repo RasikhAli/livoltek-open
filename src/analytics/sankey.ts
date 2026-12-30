@@ -1,11 +1,11 @@
 import type { DashboardSnapshot } from '../../server/types';
 
-export type SankeyNodeId = 'solar' | 'battery_in' | 'grid_in' | 'load' | 'battery_out' | 'grid_out';
+export type SankeyNodeId = 'solar' | 'battery_in' | 'grid_in' | 'load' | 'battery_out' | 'grid_out' | 'losses';
 
 export interface SankeyLink {
   id: string;
   from: 'solar' | 'battery_in' | 'grid_in';
-  to: 'load' | 'battery_out' | 'grid_out';
+  to: 'load' | 'battery_out' | 'grid_out' | 'losses';
   kwh: number;
   basis: 'measured' | 'inferred';
   colorVar: string;
@@ -16,6 +16,7 @@ export interface SankeyModel {
   hasData: boolean;
   totalSourceKwh: number;
   totalSinkKwh: number;
+  unallocatedKwh: number;
 }
 
 /**
@@ -130,11 +131,48 @@ export function buildEnergySankey(
     batInRem -= kwh;
   }
 
+  // Never silently drop unaccounted kWh (e.g., inverter conversion / standby losses or rounding drift)
+  let unallocatedKwh = 0;
+  if (gridInRem >= 0.05) {
+    links.push({
+      id: 'grid-loss',
+      from: 'grid_in',
+      to: 'losses',
+      kwh: Number(gridInRem.toFixed(2)),
+      basis: 'inferred',
+      colorVar: 'var(--ink-muted)',
+    });
+    unallocatedKwh += gridInRem;
+  }
+  if (pvRem >= 0.05) {
+    links.push({
+      id: 'pv-loss',
+      from: 'solar',
+      to: 'losses',
+      kwh: Number(pvRem.toFixed(2)),
+      basis: 'inferred',
+      colorVar: 'var(--ink-muted)',
+    });
+    unallocatedKwh += pvRem;
+  }
+  if (batOutRem >= 0.05) {
+    links.push({
+      id: 'bat-loss',
+      from: 'battery_in',
+      to: 'losses',
+      kwh: Number(batOutRem.toFixed(2)),
+      basis: 'inferred',
+      colorVar: 'var(--ink-muted)',
+    });
+    unallocatedKwh += batOutRem;
+  }
+
   const nonTiny = links.filter((l) => l.kwh >= 0.05);
   return {
     links: nonTiny,
     hasData: nonTiny.length > 0,
     totalSourceKwh: Number((pv + batOut + gridIn).toFixed(2)),
     totalSinkKwh: Number((load + batIn + gridOut).toFixed(2)),
+    unallocatedKwh: Number(unallocatedKwh.toFixed(2)),
   };
 }

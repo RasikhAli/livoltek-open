@@ -107,4 +107,52 @@ describe('HistoryStore', () => {
     expect(store.getStats('dev-1').sampleCount).toBe(1);
     store.close();
   });
+
+  it('clearAlerts removes only alert_events and preserves samples, daily rollups, and outages', () => {
+    const store = createTempStore();
+    const now = Date.now();
+    store.upsertPowerSample('dev-1', {
+      ts: now,
+      timeLabel: '12:00',
+      pvKw: 2.0,
+      loadKw: 1.0,
+      gridKw: 0,
+      batteryKw: 1.0,
+      socPct: 80,
+    });
+    store.upsertDailyEnergy('dev-1', {
+      date: '2026-12-30',
+      label: 'Dec 30',
+      pvYieldKwh: 8.5,
+      gridImportKwh: 2.0,
+      gridExportKwh: 0,
+    });
+    store.recordOutageState('dev-1', now, true, 75, 1.2);
+    store.recordAlert('dev-1', {
+      id: 'a-1',
+      kind: 'stale_data',
+      severity: 'warning',
+      title: 'Telemetry Delayed',
+      body: 'test',
+      ts: now,
+    });
+    store.recordAlert('dev-1', {
+      id: 'a-2',
+      kind: 'low_battery',
+      severity: 'warning',
+      title: 'Battery Low',
+      body: 'test',
+      ts: now,
+    });
+
+    const cleared = store.clearAlerts('dev-1');
+    expect(cleared).toBe(2);
+    expect(store.getAlerts('dev-1')).toHaveLength(0);
+    const stats = store.getStats('dev-1');
+    expect(stats.sampleCount).toBe(1);
+    expect(stats.dailyCount).toBe(1);
+    expect(stats.outageCount).toBe(1);
+    expect(stats.alertCount).toBe(0);
+    store.close();
+  });
 });

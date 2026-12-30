@@ -35,6 +35,7 @@ import {
 interface EnergyDigitalTwinProps {
   snapshot: DashboardSnapshot;
   theme: 'dark' | 'light';
+  panelCount?: number;
   replayHourFloat?: number | null;
   isReplay?: boolean;
   onPerfStats?: (stats: ScenePerfStats) => void;
@@ -60,6 +61,7 @@ const ENV_OPTIONS: Array<{ id: EnvironmentMode; label: string }> = [
 export default function EnergyDigitalTwin({
   snapshot,
   theme,
+  panelCount,
   replayHourFloat = null,
   isReplay = false,
   onPerfStats,
@@ -97,6 +99,7 @@ export default function EnergyDigitalTwin({
     });
     engine.mount(hostRef.current, { quality, theme, batteryCutaway: cutaway, envMode });
     engine.updateSnapshot(snapshot);
+    engine.setPanelCount(panelCount ?? null);
     engine.setOverrideHour(replayHourFloat);
     engineRef.current = engine;
 
@@ -110,6 +113,10 @@ export default function EnergyDigitalTwin({
   useEffect(() => {
     engineRef.current?.updateSnapshot(snapshot);
   }, [snapshot]);
+
+  useEffect(() => {
+    engineRef.current?.setPanelCount(panelCount ?? null);
+  }, [panelCount]);
 
   useEffect(() => {
     engineRef.current?.setTheme(theme);
@@ -191,6 +198,8 @@ export default function EnergyDigitalTwin({
   const { powerFlow, battery, device, energyToday, acGrid, eps, pvStrings } = snapshot;
   const activeStrings = pvStrings.filter((s) => s.active);
   const isOffGrid = device.runningStatus.toLowerCase().includes('off-grid');
+  const isOffline = device.runningStatus.toLowerCase() === 'offline';
+  const isFault = device.runningStatus.toLowerCase() === 'fault';
   const batEval = evaluateBatteryState(battery.socPct, battery.limits, device.runningStatus);
 
   const lightingIcon =
@@ -247,7 +256,7 @@ export default function EnergyDigitalTwin({
     if (selected === 'solar') {
       return {
         title: 'Roof Solar Array',
-        subtitle: `${powerFlow.pvStatus} · Illustrative 8-panel layout`,
+        subtitle: `${powerFlow.pvStatus} · ${panelCount ? `${panelCount}-panel configured layout` : 'Illustrative 10-panel layout'}`,
         color: 'var(--energy-solar)',
         rows: [
           ['Live PV Power', fmtPower(powerFlow.pvKw)],
@@ -392,8 +401,8 @@ export default function EnergyDigitalTwin({
 
       {/* TOP-LEFT STATUS HUD */}
       <div className="twin-hud twin-hud--tl">
-        <span className={`tag ${isReplay ? 'tag--load' : isOffGrid ? 'tag--warn' : 'tag--ok'}`}>
-          <span className="live-dot" aria-hidden="true" />
+        <span className={`tag ${isReplay ? 'tag--load' : isOffline || isFault ? 'tag--danger' : isOffGrid ? 'tag--warn' : 'tag--ok'}`}>
+          {!isOffline && !isFault && <span className="live-dot" aria-hidden="true" />}
           {isReplay ? 'Replay' : device.runningStatus}
         </span>
         {perf && (
@@ -464,7 +473,7 @@ export default function EnergyDigitalTwin({
         </button>
 
         <select
-          className="twin-select"
+          className="twin-select twin-select--quality"
           aria-label="3D graphics quality"
           value={quality}
           onChange={(e) => setQuality(e.target.value as QualityTier)}

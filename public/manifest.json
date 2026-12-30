@@ -6,6 +6,26 @@
   "display": "standalone",
   "background_color": "#080b10",
   "theme_color": "#080b10",
+  "shortcuts": [
+    {
+      "name": "Live Overview",
+      "short_name": "Overview",
+      "url": "/?tab=overview",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Analytics & Forecast",
+      "short_name": "Analytics",
+      "url": "/?tab=analytics",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Alarms & Alerts",
+      "short_name": "Alarms",
+      "url": "/?tab=alarms",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
+    }
+  ],
   "icons": [
     {
       "src": "/icon.svg",

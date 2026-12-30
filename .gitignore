@@ -2,6 +2,12 @@ node_modules/
 dist/
 dist-server/
 data/
+.wrangler/
+.dev.vars
 .env
 .env.*
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
 *.log

@@ -51,6 +51,29 @@ export function generateInsights(
     });
   }
 
+  // 1b. Inverter logger / fault status (never show "operating normally" when Offline or Fault!)
+  const statusLower = (device.runningStatus || '').toLowerCase();
+  if (statusLower === 'fault') {
+    insights.push({
+      id: 'inv-fault',
+      severity: 'critical',
+      category: 'inverter',
+      title: 'Inverter reporting Fault',
+      detail: 'Check active alarms and diagnostics immediately.',
+      metricLabel: 'Fault',
+    });
+  } else if (statusLower === 'offline') {
+    insights.push({
+      id: 'inv-logger-offline',
+      severity: 'warning',
+      category: 'inverter',
+      title: 'Inverter Wi-Fi logger offline',
+      detail:
+        'Livoltek cloud reports the inverter logger offline (Wi-Fi signal 0%). Power numbers may reflect the last reading before disconnect.',
+      metricLabel: 'Offline',
+    });
+  }
+
   // 2. Off-grid / Mains loss detection
   const isOffGrid = device.runningStatus.toLowerCase().includes('off-grid');
   const hasMainsAlarm = alarms.records.some(

@@ -1,0 +1,795 @@
+import { LivoltekClient, resolveServerUrl } from '../server/livoltekClient';
+import {
+  buildDashboardSnapshot,
+  buildPortalSnapshot,
+  buildUnconfiguredSnapshot,
+  formatShortDate,
+  localDateKey,
+  parsePortalDaySample,
+  type IntegratedPortalEnergy,
+  type RawDeviceParameters,
+} from '../server/normalizer';
+import {
+  checkPortalEnvelope,
+  LivoltekPortalClient,
+  PortalCaptchaRequiredError,
+  resolvePortalUrl,
+  type StationDaySample,
+} from '../server/portalClient';
+import type {
+  ConnectionState,
+  DailyHistoryPoint,
+  DashboardSnapshot,
+  PowerCurvePoint,
+  RawLivoltekBundle,
+  SaveConfigInput,
+  ServerRegion,
+} from '../server/types';
+import { WeatherService } from '../server/weatherService';
+import { md5Hex } from './md5';
+import {
+  buildSetCookie,
+  createEmptySession,
+  decodeCookieValue,
+  encodeCookieValue,
+  parseCookies,
+  SESSION_COOKIE_NAME,
+  sessionToAppConfig,
+  sessionToPublicConfig,
+  TEMP_PORTAL_TOKEN_COOKIE,
+  type WorkerSession,
+} from './session';
+
+export interface Env {
+  ASSETS: { fetch(req: Request): Promise<Response> };
+  SESSION_SECRET?: string;
+}
+
+const SECURITY_HEADERS: Record<string, string> = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+};
+
+function jsonResp(data: unknown, status = 200, extraHeaders?: HeadersInit): Response {
+  const headers = new Headers({
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    ...SECURITY_HEADERS,
+  });
+  if (extraHeaders) {
+    new Headers(extraHeaders).forEach((v, k) => headers.append(k, v));
+  }
+  return new Response(JSON.stringify(data), { status, headers });
+}
+
+function csvSafe(val: unknown): string {
+  const s = String(val ?? '').replace(/[\r\n]+/g, ' ');
+  const neutralized = /^[=+\-@\t]/.test(s) ? `'${s}` : s;
+  if (/[",\r\n]/.test(neutralized)) {
+    return `"${neutralized.replace(/"/g, '""')}"`;
+  }
+  return neutralized;
+}
+
+function isAllowedCustomUrl(raw?: string): boolean {
+  if (!raw || !raw.trim()) return true;
+  try {
+    const u = new URL(raw.trim());
+    return u.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+async function portalPostWithToken(
+  baseUrl: string,
+  token: string,
+  path: string,
+  body?: Record<string, unknown>,
+  params?: Record<string, string>
+): Promise<Record<string, unknown>> {
+  const url = new URL(`${baseUrl.replace(/\/+$/, '')}${path}`);
+  if (params) {
+    for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
+  }
+  const res = await fetch(url.toString(), {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      language: 'en',
+    },
+    body: JSON.stringify(body ?? {}),
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (res.status === 401) {
+    throw new Error('Session expired — please sign in again.');
+  }
+  const parsed = await res.json();
+  return checkPortalEnvelope(parsed);
+}
+
+async function fetchPortalParams(
+  baseUrl: string,
+  token: string,
+  deviceId: string,
+  sn: string
+): Promise<RawDeviceParameters> {
+  const params: Record<string, string> = { id: deviceId, deviceId };
+  if (sn) params.sn = sn;
+  const env = await portalPostWithToken(
+    baseUrl,
+    token,
+    '/hess-ota/device/operation/point/newInfo',
+    { id: deviceId, deviceId, sn },
+    params
+  );
+  const data = env.data;
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return {};
+  const out: RawDeviceParameters = {};
+  for (const [k, v] of Object.entries(data as Record<string, unknown>)) {
+    if (!v || typeof v !== 'object') continue;
+    const rec = v as Record<string, unknown>;
+    out[k] = {
+      value: rec.value !== null && rec.value !== undefined ? String(rec.value) : null,
+      factor: rec.factor !== null && rec.factor !== undefined ? String(rec.factor) : null,
+      pointName: typeof rec.pointName === 'string' ? rec.pointName : undefined,
+    };
+  }
+  return out;
+}
+
+async function fetchPortalDaySample(
+  baseUrl: string,
+  token: string,
+  stationId: string,
+  dateStr: string
+): Promise<StationDaySample> {
+  const idNum = Number(stationId);
+  const env = await portalPostWithToken(baseUrl, token, '/ctrller-manager/sample/getToCSample', {
+    id: Number.isFinite(idNum) ? idNum : stationId,
+    startTime: `${dateStr} 00:00:00`,
+    endTime: `${dateStr} 23:59:59`,
+    timeType: 0,
+    objectType: 1,
+    full: 1,
+  });
+  if (!Array.isArray(env.data)) return [];
+  return env.data.map((series) =>
+    Array.isArray(series)
+      ? series
+          .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object'))
+          .map((p) => ({
+            datetime: String(p.datetime ?? ''),
+            original: Boolean(p.original),
+            value:
+              p.value === null || p.value === undefined || p.value === ''
+                ? null
+                : Number.isFinite(Number(p.value))
+                  ? Number(p.value)
+                  : null,
+          }))
+      : []
+  );
+}
+
+async function fetchPortalLiveSnapshot(
+  session: WorkerSession,
+  includeWeek = false
+): Promise<DashboardSnapshot> {
+  const appCfg = sessionToAppConfig(session);
+  const baseUrl = resolvePortalUrl(session.serverRegion, session.customServerUrl);
+  const token = session.portalToken;
+  const now = Date.now();
+  const todayStr = localDateKey(new Date(now));
+
+  if (!token || !session.portalDeviceId) {
+    return buildUnconfiguredSnapshot({
+      status: 'disconnected',
+      error: 'Session expired — please sign in again in Settings.',
+    });
+  }
+
+  let info: Record<string, unknown> | null = null;
+  let params: RawDeviceParameters | null = null;
+  let alarms: Record<string, unknown>[] | null = null;
+  let todayCurve: PowerCurvePoint[] = [];
+  let todayIntegrated: IntegratedPortalEnergy | null = null;
+  const dailyHistory: DailyHistoryPoint[] = [];
+  const errors: string[] = [];
+  let okCount = 0;
+
+  const stationId = session.portalStationId || session.siteId;
+
+  const jobs: Array<{ key: string; run: Promise<unknown> }> = [
+    {
+      key: 'info',
+      run: portalPostWithToken(
+        baseUrl,
+        token,
+        '/ctrller-manager/app/energystorage/energyStorageInfo',
+        { id: session.portalDeviceId, templateId: session.portalTemplateId || '' },
+        { id: session.portalDeviceId, isUseChangeUnit: 'false' }
+      ).then((e) => e.data),
+    },
+    {
+      key: 'params',
+      run: fetchPortalParams(baseUrl, token, session.portalDeviceId, session.deviceSn),
+    },
+  ];
+
+  if (session.deviceSn) {
+    const start = new Date(now - 7 * 86_400_000);
+    const fmt = (d: Date) => d.toISOString().replace(/\.\d{3}Z$/, '.000Z');
+    jobs.push({
+      key: 'alarms',
+      run: portalPostWithToken(baseUrl, token, '/ctrller-manager/alarm/findAllFilter', {
+        powerStationFilter:
+          stationId && Number.isFinite(Number(stationId)) ? [Number(stationId)] : [],
+        level: null,
+        filterTime: [fmt(start), fmt(new Date(now))],
+        alarmType: null,
+        pageSize: 50,
+        start: 1,
+        sn: session.deviceSn,
+        fuzzyQueryId: true,
+        showDescribe: true,
+      }).then((e) => (Array.isArray(e.data) ? e.data : (e.data as { list?: unknown[] })?.list ?? [])),
+    });
+  }
+
+  if (stationId) {
+    jobs.push({
+      key: 'daySample',
+      run: fetchPortalDaySample(baseUrl, token, stationId, todayStr),
+    });
+  }
+
+  const settled = await Promise.allSettled(jobs.map((j) => j.run));
+  for (let i = 0; i < jobs.length; i++) {
+    const r = settled[i];
+    if (r.status === 'fulfilled') {
+      okCount++;
+      const k = jobs[i].key;
+      if (k === 'info' && r.value && typeof r.value === 'object') {
+        info = r.value as Record<string, unknown>;
+      } else if (k === 'params' && r.value && typeof r.value === 'object') {
+        params = r.value as RawDeviceParameters;
+      } else if (k === 'alarms' && Array.isArray(r.value)) {
+        alarms = r.value as Record<string, unknown>[];
+      } else if (k === 'daySample' && Array.isArray(r.value)) {
+        const parsed = parsePortalDaySample(r.value as StationDaySample, now, true);
+        if (parsed.energy.hasRealData && parsed.points.length > 0) {
+          todayCurve = parsed.points;
+          todayIntegrated = parsed.energy;
+          dailyHistory.push({
+            date: todayStr,
+            label: formatShortDate(todayStr),
+            pvYieldKwh: parsed.energy.pvYieldKwh,
+            gridImportKwh: parsed.energy.gridImportKwh,
+            gridExportKwh: parsed.energy.gridExportKwh,
+          });
+        }
+      }
+    } else {
+      errors.push(`${jobs[i].key}: ${r.reason instanceof Error ? r.reason.message : String(r.reason)}`);
+    }
+  }
+
+  if (includeWeek && stationId && okCount > 0) {
+    const prevDays: string[] = [];
+    for (let d = 6; d >= 1; d--) {
+      prevDays.push(localDateKey(new Date(now - d * 86_400_000)));
+    }
+    const weekRes = await Promise.allSettled(
+      prevDays.map((ds) => fetchPortalDaySample(baseUrl, token, stationId, ds))
+    );
+    for (let i = 0; i < prevDays.length; i++) {
+      const wr = weekRes[i];
+      if (wr.status === 'fulfilled' && Array.isArray(wr.value)) {
+        const parsed = parsePortalDaySample(wr.value, now, false);
+        if (parsed.energy.hasRealData) {
+          dailyHistory.push({
+            date: prevDays[i],
+            label: formatShortDate(prevDays[i]),
+            pvYieldKwh: parsed.energy.pvYieldKwh,
+            gridImportKwh: parsed.energy.gridImportKwh,
+            gridExportKwh: parsed.energy.gridExportKwh,
+          });
+        }
+      }
+    }
+    dailyHistory.sort((a, b) => a.date.localeCompare(b.date));
+  }
+
+  const conn: ConnectionState = {
+    status: okCount === jobs.length ? 'connected' : okCount > 0 ? 'degraded' : 'disconnected',
+    lastSuccessAt: okCount > 0 ? Date.now() : null,
+    lastAttemptAt: now,
+    nextRetryAt: Date.now() + (session.pollIntervalSec || 15) * 1000,
+    error: errors.length > 0 ? errors[0] : null,
+    tokenExpiresAt: session.portalTokenExpMs ?? null,
+    endpointsOk: okCount,
+    endpointsTotal: jobs.length,
+  };
+
+  const snap = buildPortalSnapshot(
+    info,
+    alarms,
+    todayCurve,
+    dailyHistory,
+    appCfg,
+    conn,
+    todayIntegrated,
+    params
+  );
+
+  // Optional live keyless weather (only when user explicitly configured lat/lon)
+  const weatherSvc = new WeatherService();
+  const weather = session.weather.enabled
+    ? await weatherSvc.getWeather(session.weather, now)
+    : null;
+
+  return {
+    ...snap,
+    weather,
+    outages: [],
+    recentAlerts: [],
+    storage: {
+      backend: 'json',
+      sampleCount: todayCurve.length,
+      dailyCount: dailyHistory.length,
+      outageCount: 0,
+      alertCount: 0,
+      oldestDate: dailyHistory[0]?.date ?? null,
+      newestDate: dailyHistory[dailyHistory.length - 1]?.date ?? null,
+      retentionDays: 7,
+    },
+  };
+}
+
+async function fetchOpenApiLiveSnapshot(session: WorkerSession): Promise<DashboardSnapshot> {
+  const appCfg = sessionToAppConfig(session);
+  const client = new LivoltekClient({
+    baseUrl: resolveServerUrl(session.serverRegion, session.customServerUrl),
+    secuid: session.secuid || '',
+    key: session.key || '',
+    userToken: session.userToken || '',
+  });
+  const now = Date.now();
+  const raw: RawLivoltekBundle = {
+    powerFlow: null,
+    overview: null,
+    siteDetails: null,
+    storage: null,
+    hisPowerflow: null,
+    recentSolar: null,
+    recentUtility: null,
+    social: null,
+    deviceDetails: null,
+    deviceRealtime: null,
+    deviceBasic: null,
+    alarms: null,
+    deviceElectricity: null,
+  };
+  const startOfDay = new Date(now);
+  startOfDay.setUTCHours(0, 0, 0, 0);
+  const jobs: Array<{ k: keyof RawLivoltekBundle; p: Promise<unknown> }> = [
+    { k: 'powerFlow', p: client.getCurrentPowerFlow(session.siteId) },
+    { k: 'overview', p: client.getSiteOverview(session.siteId) },
+    { k: 'storage', p: client.getStorageInfo(session.siteId) },
+    {
+      k: 'hisPowerflow',
+      p: client.getHistoricalPowerFlow(session.siteId, startOfDay.getTime(), now, 0),
+    },
+    { k: 'recentSolar', p: client.getRecentSolarEnergy(session.siteId) },
+    { k: 'recentUtility', p: client.getRecentUtilityEnergy(session.siteId) },
+  ];
+  if (session.deviceSn) {
+    jobs.push({ k: 'deviceRealtime', p: client.getDeviceRealtime(session.siteId, session.deviceSn) });
+    jobs.push({ k: 'deviceBasic', p: client.getDeviceBasicData(session.deviceSn) });
+    jobs.push({ k: 'alarms', p: client.getDeviceAlarms(session.siteId, session.deviceSn, 7) });
+  }
+  const settled = await Promise.allSettled(jobs.map((j) => j.p));
+  let okCount = 0;
+  const errors: string[] = [];
+  for (let i = 0; i < jobs.length; i++) {
+    const r = settled[i];
+    if (r.status === 'fulfilled') {
+      okCount++;
+      if (r.value) (raw as unknown as Record<string, unknown>)[jobs[i].k] = r.value;
+    } else {
+      errors.push(`${jobs[i].k}: ${r.reason instanceof Error ? r.reason.message : String(r.reason)}`);
+    }
+  }
+  const conn: ConnectionState = {
+    status: okCount === jobs.length ? 'connected' : okCount > 0 ? 'degraded' : 'disconnected',
+    lastSuccessAt: okCount > 0 ? Date.now() : null,
+    lastAttemptAt: now,
+    nextRetryAt: Date.now() + (session.pollIntervalSec || 30) * 1000,
+    error: errors.length > 0 ? errors[0] : null,
+    tokenExpiresAt: client.tokenExpiresAt,
+    endpointsOk: okCount,
+    endpointsTotal: jobs.length,
+  };
+  return buildDashboardSnapshot(raw, appCfg, conn);
+}
+
+async function fetchSessionSnapshot(
+  session: WorkerSession,
+  includeWeek = false
+): Promise<DashboardSnapshot> {
+  if (!session.configured) return buildUnconfiguredSnapshot();
+  if (session.authMode === 'openapi') return fetchOpenApiLiveSnapshot(session);
+  return fetchPortalLiveSnapshot(session, includeWeek);
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+    const pathname = url.pathname;
+
+    // Static assets & SPA routing
+    if (!pathname.startsWith('/api/')) {
+      return env.ASSETS.fetch(request);
+    }
+
+    const cookies = parseCookies(request.headers.get('Cookie'));
+    const session =
+      (await decodeCookieValue<WorkerSession>(cookies[SESSION_COOKIE_NAME], env.SESSION_SECRET)) ??
+      createEmptySession();
+
+    try {
+      // ── Health ────────────────────────────────────────────────────────
+      if (pathname === '/api/health') {
+        return jsonResp({
+          ok: true,
+          version: '2.0.0',
+          runtime: 'cloudflare-workers',
+          stateless: true,
+          configured: session.configured,
+          mode: session.configured ? session.authMode : 'unconfigured',
+          status: session.configured ? 'connected' : 'unconfigured',
+        });
+      }
+
+      // ── Config read ───────────────────────────────────────────────────
+      if (pathname === '/api/config' && request.method === 'GET') {
+        return jsonResp(sessionToPublicConfig(session));
+      }
+
+      // ── Captcha ───────────────────────────────────────────────────────
+      if (pathname === '/api/portal/captcha' && request.method === 'GET') {
+        const region = (url.searchParams.get('serverRegion') || session.serverRegion) as ServerRegion;
+        const customUrl = url.searchParams.get('customServerUrl') || session.customServerUrl;
+        if (region === 'custom' && !isAllowedCustomUrl(customUrl)) {
+          return jsonResp({ ok: false, error: 'Custom server URL must use https://' }, 400);
+        }
+        const client = new LivoltekPortalClient({
+          baseUrl: resolvePortalUrl(region, customUrl),
+          account: '',
+          passwordMd5: '',
+        });
+        const captcha = await client.getCaptcha();
+        return jsonResp({ ok: true, ...captcha });
+      }
+
+      // ── Portal Login Test (saves ONLY short-lived JWT in temp HttpOnly cookie!) ──
+      if (pathname === '/api/test-portal-login' && request.method === 'POST') {
+        const body = (await request.json()) as Partial<{
+          serverRegion: ServerRegion;
+          customServerUrl: string;
+          account: string;
+          accountType: 'email' | 'phone';
+          password: string;
+          imageId: string;
+          imageCode: string;
+        }>;
+        const serverRegion = body.serverRegion ?? session.serverRegion;
+        const customServerUrl = body.customServerUrl ?? session.customServerUrl;
+        if (serverRegion === 'custom' && !isAllowedCustomUrl(customServerUrl)) {
+          return jsonResp({ ok: false, error: 'Custom server URL must use https://' }, 400);
+        }
+        const account = body.account?.trim() || session.portalAccount;
+        if (!account || !body.password) {
+          return jsonResp({ ok: false, error: 'Please enter your My Livoltek email/phone and password.' }, 400);
+        }
+        const accountType = body.accountType ?? (account.includes('@') ? 'email' : 'phone');
+        const client = new LivoltekPortalClient({
+          baseUrl: resolvePortalUrl(serverRegion, customServerUrl),
+          account,
+          accountType,
+          passwordMd5: md5Hex(body.password),
+        });
+        try {
+          const token = await client.login(
+            true,
+            body.imageId && body.imageCode ? { imageId: body.imageId, imageCode: body.imageCode } : undefined
+          );
+          const devices = await client.listDevices();
+          const tmpCookieVal = await encodeCookieValue(
+            { token, expMs: client.tokenExpiresAt ?? Date.now() + 12 * 3_600_000, account, accountType, serverRegion, customServerUrl },
+            env.SESSION_SECRET
+          );
+          const headers = new Headers();
+          headers.append('Set-Cookie', buildSetCookie(TEMP_PORTAL_TOKEN_COOKIE, tmpCookieVal, request.url, 900));
+          return jsonResp({ ok: true, devices }, 200, headers);
+        } catch (err) {
+          if (err instanceof PortalCaptchaRequiredError) {
+            try {
+              const cap = await client.getCaptcha();
+              return jsonResp({ ok: false, captchaRequired: true, imageId: cap.imageId, imageBase64: cap.imageBase64, error: err.message }, 400);
+            } catch {
+              return jsonResp({ ok: false, captchaRequired: true, error: err.message }, 400);
+            }
+          }
+          return jsonResp({ ok: false, error: err instanceof Error ? err.message : 'Portal sign-in failed' }, 400);
+        }
+      }
+
+      // ── Open API Connection Test ──────────────────────────────────────
+      if (pathname === '/api/test-connection' && request.method === 'POST') {
+        const body = (await request.json()) as Partial<{
+          serverRegion: ServerRegion;
+          customServerUrl: string;
+          secuid: string;
+          key: string;
+          userToken: string;
+        }>;
+        const serverRegion = body.serverRegion ?? session.serverRegion;
+        const customServerUrl = body.customServerUrl ?? session.customServerUrl;
+        if (serverRegion === 'custom' && !isAllowedCustomUrl(customServerUrl)) {
+          return jsonResp({ ok: false, error: 'Custom server URL must use https://' }, 400);
+        }
+        const secuid = body.secuid?.trim() || session.secuid || '';
+        const key = body.key?.trim() || session.key || '';
+        const userToken = body.userToken?.trim() || session.userToken || '';
+        if (!secuid || !key || !userToken) {
+          return jsonResp({ ok: false, error: 'Enter secuid, API key, and userToken.' }, 400);
+        }
+        const client = new LivoltekClient({
+          baseUrl: resolveServerUrl(serverRegion, customServerUrl),
+          secuid,
+          key,
+          userToken,
+        });
+        await client.login(true);
+        const sites = await client.discoverSitesAndDevices();
+        return jsonResp({ ok: true, sites });
+      }
+
+      // ── Save Session Config (Cookie-only — ZERO server storage!) ──────
+      if (pathname === '/api/config' && request.method === 'POST') {
+        const body = (await request.json()) as SaveConfigInput;
+        const tmp = await decodeCookieValue<{
+          token: string;
+          expMs: number;
+          account: string;
+          accountType: 'email' | 'phone';
+          serverRegion: ServerRegion;
+          customServerUrl?: string;
+        }>(cookies[TEMP_PORTAL_TOKEN_COOKIE], env.SESSION_SECRET);
+
+        const next: WorkerSession = {
+          ...session,
+          configured: true,
+          authMode: body.authMode === 'openapi' ? 'openapi' : body.authMode === 'portal' ? 'portal' : session.authMode,
+          serverRegion: body.serverRegion ?? tmp?.serverRegion ?? session.serverRegion,
+          customServerUrl: body.customServerUrl ?? tmp?.customServerUrl ?? session.customServerUrl,
+          portalAccount: body.portalAccount?.trim() || tmp?.account || session.portalAccount,
+          portalAccountType: body.portalAccountType ?? tmp?.accountType ?? session.portalAccountType,
+          portalToken: tmp?.token ?? session.portalToken,
+          portalTokenExpMs: tmp?.expMs ?? session.portalTokenExpMs,
+          portalDeviceId: body.portalDeviceId ?? session.portalDeviceId,
+          portalStationId: body.portalStationId ?? session.portalStationId,
+          portalTemplateId: body.portalTemplateId ?? session.portalTemplateId,
+          secuid: body.secuid?.trim() || session.secuid,
+          key: body.key?.trim() || session.key,
+          userToken: body.userToken?.trim() || session.userToken,
+          siteId: body.siteId ?? session.siteId,
+          siteName: body.siteName ?? session.siteName,
+          deviceId: body.deviceId ?? session.deviceId,
+          deviceSn: body.deviceSn ?? session.deviceSn,
+          deviceModel: body.deviceModel ?? session.deviceModel,
+          pollIntervalSec: Math.max(10, Math.min(300, Math.round(Number(body.pollIntervalSec ?? session.pollIntervalSec) || 15))),
+          batteryCapacityKwh:
+            body.batteryCapacityKwh !== undefined
+              ? Number(body.batteryCapacityKwh) > 0 ? Number(body.batteryCapacityKwh) : undefined
+              : session.batteryCapacityKwh,
+          batteryReserveSoc:
+            body.batteryReserveSoc !== undefined
+              ? Math.max(0, Math.min(100, Number(body.batteryReserveSoc)))
+              : session.batteryReserveSoc,
+          tariff: { ...session.tariff, ...body.tariff },
+          alerts: {
+            ...session.alerts,
+            ...(body.alerts
+              ? {
+                  browserNotifications: body.alerts.browserNotifications ?? session.alerts.browserNotifications,
+                  notifyOnOutage: body.alerts.notifyOnOutage ?? session.alerts.notifyOnOutage,
+                  notifyOnLowBattery: body.alerts.notifyOnLowBattery ?? session.alerts.notifyOnLowBattery,
+                  notifyOnFault: body.alerts.notifyOnFault ?? session.alerts.notifyOnFault,
+                  notifyOnStale: body.alerts.notifyOnStale ?? session.alerts.notifyOnStale,
+                  lowBatteryPct: body.alerts.lowBatteryPct ?? session.alerts.lowBatteryPct,
+                  cooldownMin: body.alerts.cooldownMin ?? session.alerts.cooldownMin,
+                  dailyDigest: body.alerts.dailyDigest ?? session.alerts.dailyDigest,
+                  dailyDigestHour: body.alerts.dailyDigestHour ?? session.alerts.dailyDigestHour,
+                }
+              : {}),
+          },
+          weather: { ...session.weather, ...body.weather },
+          solarArray: { ...session.solarArray, ...body.solarArray },
+          savedDevices: body.savedDevices ?? session.savedDevices ?? [],
+        };
+
+        // If user sent a raw password directly in POST /api/config without test step
+        if (next.authMode === 'portal' && body.portalPassword && !tmp?.token) {
+          const client = new LivoltekPortalClient({
+            baseUrl: resolvePortalUrl(next.serverRegion, next.customServerUrl),
+            account: next.portalAccount,
+            accountType: next.portalAccountType,
+            passwordMd5: md5Hex(body.portalPassword),
+          });
+          next.portalToken = await client.login(true);
+          next.portalTokenExpMs = client.tokenExpiresAt ?? undefined;
+        }
+
+        const encoded = await encodeCookieValue(next, env.SESSION_SECRET);
+        const headers = new Headers();
+        headers.append('Set-Cookie', buildSetCookie(SESSION_COOKIE_NAME, encoded, request.url, 30 * 86400));
+        headers.append('Set-Cookie', buildSetCookie(TEMP_PORTAL_TOKEN_COOKIE, '', request.url, 0));
+
+        const snapshot = await fetchSessionSnapshot(next, false);
+        return jsonResp({ ok: true, config: sessionToPublicConfig(next), snapshot }, 200, headers);
+      }
+
+      // ── Switch Saved Device (Cookie session) ──────────────────────────
+      if (pathname === '/api/devices/switch' && request.method === 'POST') {
+        const { deviceId } = (await request.json()) as { deviceId?: string };
+        const target = (session.savedDevices ?? []).find((d) => d.deviceId === String(deviceId || ''));
+        if (!target) {
+          return jsonResp({ ok: false, error: 'Saved device not found.' }, 404);
+        }
+        const next: WorkerSession = {
+          ...session,
+          portalDeviceId: target.deviceId,
+          portalStationId: target.stationId,
+          portalTemplateId: target.templateId || '',
+          deviceId: target.deviceId,
+          siteId: target.stationId,
+          siteName: target.siteName,
+          deviceSn: target.sn,
+          deviceModel: target.model,
+        };
+        const encoded = await encodeCookieValue(next, env.SESSION_SECRET);
+        const headers = new Headers();
+        headers.append('Set-Cookie', buildSetCookie(SESSION_COOKIE_NAME, encoded, request.url, 30 * 86400));
+        const snapshot = await fetchSessionSnapshot(next, false);
+        return jsonResp({ ok: true, config: sessionToPublicConfig(next), snapshot }, 200, headers);
+      }
+
+      // ── Disconnect (clears cookies immediately) ───────────────────────
+      if (pathname === '/api/disconnect' && request.method === 'POST') {
+        const empty = createEmptySession();
+        const headers = new Headers();
+        headers.append('Set-Cookie', buildSetCookie(SESSION_COOKIE_NAME, '', request.url, 0));
+        headers.append('Set-Cookie', buildSetCookie(TEMP_PORTAL_TOKEN_COOKIE, '', request.url, 0));
+        return jsonResp(
+          { ok: true, config: sessionToPublicConfig(empty), snapshot: buildUnconfiguredSnapshot() },
+          200,
+          headers
+        );
+      }
+
+      // ── Live Dashboard / Manual Refresh ───────────────────────────────
+      if (pathname === '/api/dashboard' || pathname === '/api/refresh') {
+        const snapshot = await fetchSessionSnapshot(session, false);
+        return jsonResp(snapshot);
+      }
+
+      // ── History (directly from Livoltek APIs — zero DB needed!) ───────
+      if (pathname === '/api/history') {
+        const range = url.searchParams.get('range') || 'today';
+        if (!session.configured || session.authMode !== 'portal' || !session.portalToken) {
+          const snap = await fetchSessionSnapshot(session, false);
+          return jsonResp({ ok: true, range, points: snap.powerCurve, dailyHistory: snap.dailyHistory, hasData: snap.powerCurve.length > 0 });
+        }
+        const baseUrl = resolvePortalUrl(session.serverRegion, session.customServerUrl);
+        const stationId = session.portalStationId || session.siteId;
+        if (range === 'yesterday' && stationId) {
+          const yDate = localDateKey(new Date(Date.now() - 86_400_000));
+          const series = await fetchPortalDaySample(baseUrl, session.portalToken, stationId, yDate);
+          const parsed = parsePortalDaySample(series, Date.now(), false);
+          return jsonResp({
+            ok: true,
+            range,
+            points: parsed.energy.hasRealData ? parsed.points : [],
+            dailyHistory: parsed.energy.hasRealData
+              ? [{ date: yDate, label: formatShortDate(yDate), pvYieldKwh: parsed.energy.pvYieldKwh, gridImportKwh: parsed.energy.gridImportKwh, gridExportKwh: parsed.energy.gridExportKwh }]
+              : [],
+            hasData: parsed.energy.hasRealData,
+          });
+        }
+        const snap = await fetchSessionSnapshot(session, range !== 'today');
+        return jsonResp({
+          ok: true,
+          range,
+          points: snap.powerCurve,
+          dailyHistory: snap.dailyHistory,
+          hasData: snap.powerCurve.length > 0 || snap.dailyHistory.length > 0,
+        });
+      }
+
+      // ── Stateless stubs for DB-only features (honest empty lists) ─────
+      if (pathname === '/api/outages') {
+        return jsonResp({ ok: true, outages: [], stateless: true });
+      }
+      if (pathname === '/api/alerts' && request.method === 'GET') {
+        return jsonResp({ ok: true, alerts: [], stateless: true });
+      }
+      if (pathname === '/api/alerts/clear' && request.method === 'POST') {
+        return jsonResp({ ok: true, cleared: 0 });
+      }
+      if (pathname === '/api/alerts/test' && request.method === 'POST') {
+        return jsonResp({
+          ok: true,
+          event: {
+            id: `test-${Date.now()}`,
+            kind: 'test',
+            severity: 'info',
+            title: `Test Alert — ${session.siteName || 'Livoltek Open'}`,
+            body: 'Browser notification test on Cloudflare Workers stateless mode.',
+            ts: Date.now(),
+            webhookSent: false,
+          },
+        });
+      }
+      if (pathname === '/api/storage/stats') {
+        return jsonResp({
+          ok: true,
+          stats: { backend: 'json', sampleCount: 0, dailyCount: 0, outageCount: 0, alertCount: 0, oldestDate: null, newestDate: null, retentionDays: 7 },
+        });
+      }
+
+      // ── CSV Export ────────────────────────────────────────────────────
+      if (pathname === '/api/export/csv') {
+        const snap = await fetchSessionSnapshot(session, true);
+        const lines: string[] = [
+          '# Livoltek Open Telemetry Export',
+          `# Site: ${snap.site.name.replace(/[\r\n]+/g, ' ')} | Model: ${snap.device.model.replace(/[\r\n]+/g, ' ')}`,
+          '',
+          'Section,TimestampOrDate,PV_kW_or_kWh,Load_kW_or_kWh,Grid_kW_or_Import_kWh,Battery_kW_or_Export_kWh,SoC_Pct',
+        ];
+        for (const pt of snap.powerCurve) {
+          lines.push(['PowerCurve', new Date(pt.ts).toISOString(), pt.pvKw, pt.loadKw, pt.gridKw, pt.batteryKw, pt.socPct ?? ''].map((c, i) => (i <= 1 ? csvSafe(c) : String(c))).join(','));
+        }
+        for (const d of snap.dailyHistory) {
+          lines.push(['DailyEnergy', d.date, d.pvYieldKwh ?? '', '', d.gridImportKwh ?? '', d.gridExportKwh ?? '', ''].map((c, i) => (i <= 1 ? csvSafe(c) : String(c))).join(','));
+        }
+        return new Response(lines.join('\r\n'), {
+          headers: {
+            'Content-Type': 'text/csv; charset=utf-8',
+            'Content-Disposition': 'attachment; filename="livoltek-telemetry.csv"',
+            'Cache-Control': 'no-store',
+            ...SECURITY_HEADERS,
+          },
+        });
+      }
+
+      // ── Stream endpoint graceful fallback for stateless mode ──────────
+      if (pathname === '/api/stream') {
+        return jsonResp({ ok: false, stateless: true, error: 'SSE disabled on stateless Workers; use HTTP polling.' }, 501);
+      }
+
+      return jsonResp({ ok: false, error: 'Not found' }, 404);
+    } catch (err) {
+      return jsonResp(
+        { ok: false, error: err instanceof Error ? err.message : 'Unexpected server error' },
+        500
+      );
+    }
+  },
+};

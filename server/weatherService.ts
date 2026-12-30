@@ -1,4 +1,4 @@
-import type { WeatherConfig, WeatherSnapshot } from './types';
+import type { HourlyForecastPoint, WeatherConfig, WeatherSnapshot } from './types';
 
 const CACHE_TTL_MS = 15 * 60_000;
 
@@ -58,19 +58,47 @@ export class WeatherService {
         const url =
           `https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(String(lat))}` +
           `&longitude=${encodeURIComponent(String(lon))}` +
-          `&current=temperature_2m,cloud_cover,weather_code,shortwave_radiation&timezone=auto`;
+          `&current=temperature_2m,cloud_cover,weather_code,shortwave_radiation` +
+          `&hourly=shortwave_radiation,cloud_cover&forecast_days=2&timezone=auto`;
         const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
         if (!res.ok) return this.cached?.key === key ? this.cached.snapshot : null;
         const json = (await res.json()) as {
           current?: {
+            time?: string;
             temperature_2m?: number;
             cloud_cover?: number;
             weather_code?: number;
             shortwave_radiation?: number;
           };
+          hourly?: {
+            time?: string[];
+            shortwave_radiation?: number[];
+            cloud_cover?: number[];
+          };
         };
         const cur = json.current;
         if (!cur) return this.cached?.key === key ? this.cached.snapshot : null;
+
+        // Slice next 24 real hourly irradiance forecast points starting from current local hour
+        const forecast24h: HourlyForecastPoint[] = [];
+        const times = json.hourly?.time ?? [];
+        const rads = json.hourly?.shortwave_radiation ?? [];
+        const clouds = json.hourly?.cloud_cover ?? [];
+        const curPrefix = typeof cur.time === 'string' ? cur.time.slice(0, 13) : '';
+        let startIdx = curPrefix ? times.findIndex((t) => t.slice(0, 13) >= curPrefix) : 0;
+        if (startIdx < 0) startIdx = 0;
+        for (let i = startIdx; i < Math.min(times.length, startIdx + 24); i++) {
+          const t = times[i];
+          if (!t) continue;
+          const r = rads[i];
+          const cl = clouds[i];
+          forecast24h.push({
+            timeIso: t,
+            hourLabel: t.slice(11, 16) || t,
+            irradianceWm2: typeof r === 'number' && Number.isFinite(r) ? Math.max(0, Math.round(r)) : 0,
+            cloudCoverPct: typeof cl === 'number' && Number.isFinite(cl) ? Math.round(cl) : null,
+          });
+        }
 
         const code = typeof cur.weather_code === 'number' ? cur.weather_code : null;
         const snapshot: WeatherSnapshot = {
@@ -81,6 +109,7 @@ export class WeatherService {
           condition: code !== null ? (WMO_LABELS[code] ?? 'Clear / variable') : 'Variable',
           fetchedAt: nowMs,
           locationLabel: cfg.locationLabel?.trim() || null,
+          forecast24h,
         };
         this.cached = { key, snapshot };
         return snapshot;

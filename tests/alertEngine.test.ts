@@ -77,11 +77,14 @@ describe('AlertEngine', () => {
     expect(await engine.evaluate(low, cfg, null, 1_300_000)).toHaveLength(0);
   });
 
-  it('triggers stale telemetry alert after >5 minutes without fresh timestamp', async () => {
+  it('does not false-alert at 6 minutes and triggers stale alert after >15 minutes', async () => {
     const engine = new AlertEngine(async () => false);
     const cfg: AlertConfig = { ...DEFAULT_ALERTS, cooldownMin: 10 };
     const stale = makeSnapshot({ powerFlow: { ...makeSnapshot().powerFlow, timestamp: 1_000_000 } });
-    const ev = await engine.evaluate(stale, cfg, null, 1_000_000 + 7 * 60_000);
+    // Livoltek portal updates every ~5 min — 6 min must NOT trigger a false stale alert
+    expect(await engine.evaluate(stale, cfg, null, 1_000_000 + 6 * 60_000)).toHaveLength(0);
+    // 16 min MUST trigger stale alert
+    const ev = await engine.evaluate(stale, cfg, null, 1_000_000 + 16 * 60_000);
     expect(ev).toHaveLength(1);
     expect(ev[0].kind).toBe('stale_data');
   });

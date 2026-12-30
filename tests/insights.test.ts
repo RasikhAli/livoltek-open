@@ -234,4 +234,16 @@ describe('generateInsights', () => {
     expect(result).toHaveLength(1);
     expect(result[0].id).toBe('all-nominal');
   });
+
+  it('emits inv-logger-offline warning instead of all-nominal when inverter reports Offline', () => {
+    const now = Date.UTC(2026, 5, 15, 12, 0, 0);
+    const snap = makeSnapshot({
+      connection: { ...makeSnapshot().connection, lastSuccessAt: now },
+      device: { ...makeSnapshot().device, runningStatus: 'Offline' },
+      energyToday: { ...makeSnapshot().energyToday, selfSufficiencyPct: 45 },
+    });
+    const result = generateInsights(snap, makeConfig(), now);
+    expect(result.some((i) => i.id === 'inv-logger-offline' && i.severity === 'warning')).toBe(true);
+    expect(result.some((i) => i.id === 'all-nominal')).toBe(false);
+  });
 });

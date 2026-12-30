@@ -248,6 +248,7 @@ export function parsePortalDaySample(
     if (bat >= 0) batCharge += bat * dtHours;
     else batDischarge += -bat * dtHours;
 
+    const isMissing = !orig && soc === null && pv === 0 && load === 0 && grid === 0 && bat === 0;
     rawPoints.push({
       orig,
       pt: {
@@ -258,6 +259,7 @@ export function parsePortalDaySample(
         gridKw: round(grid, 3) ?? 0,
         batteryKw: round(bat, 3) ?? 0,
         socPct: soc !== null && (orig || soc > 0) ? round(soc, 1) : null,
+        ...(isMissing ? { missing: true } : {}),
       },
     });
   }
@@ -1183,8 +1185,22 @@ export function buildPortalSnapshot(
   const gridKw = round(Math.abs(rawGridKw), 3) ?? 0;
 
   const loadKw = round(readUnitNum(info, 'loadActivePower', 'kW') ?? 0, 3) ?? 0;
-  const rawBatKw = readUnitNum(info, 'batteryActivePower', 'kW') ?? readUnitNum(info, 'batteryPower', 'kW') ?? 0;
-  const batteryDirection = resolveBatteryDirection(getField(info, 'batteryStatus'), rawBatKw);
+  const reportedBatKw = readUnitNum(info, 'batteryActivePower', 'kW') ?? readUnitNum(info, 'batteryPower', 'kW') ?? 0;
+  const batVEarly = readUnitNum(info, 'batteryVoltage', 'V');
+  const batAEarly = readUnitNum(info, 'batteryCurrent', 'A');
+  // GF1 sometimes reports batteryActivePower=0 while BMS V×I shows real charging/discharging current
+  const usedViFallback =
+    Math.abs(reportedBatKw) < 0.005 && batVEarly !== null && batAEarly !== null && Math.abs(batVEarly * batAEarly) >= 20;
+  const derivedBatKw = usedViFallback ? (batVEarly! * batAEarly!) / 1000 : reportedBatKw;
+  const rawBatKw = derivedBatKw;
+  const batteryDirection = resolveBatteryDirection(
+    usedViFallback && Math.abs(derivedBatKw) >= 0.02
+      ? derivedBatKw > 0
+        ? 'charging'
+        : 'discharging'
+      : getField(info, 'batteryStatus'),
+    rawBatKw
+  );
   const batteryKw = round(Math.abs(rawBatKw), 3) ?? 0;
 
   const batterySoc = round(
@@ -1463,6 +1479,7 @@ export function buildPortalSnapshot(
     battery: {
       socPct: batterySoc,
       powerKw: round(rawBatKw, 3),
+      powerSource: usedViFallback ? 'vi_calc' : 'inverter',
       voltageV: batteryVoltageV,
       currentA: batteryCurrentA,
       bmsCapacityAh,

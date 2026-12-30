@@ -413,6 +413,21 @@ export class HistoryStore {
     }));
   }
 
+  /**
+   * Clears only local app notification events (`alert_events`) for this device.
+   * Never modifies `power_samples`, `daily_energy`, or `outage_events`.
+   */
+  clearAlerts(deviceId: string): number {
+    if (!deviceId) return 0;
+    if (!this.db) {
+      const n = this.memAlerts.length;
+      this.memAlerts = [];
+      return n;
+    }
+    const res = this.db.prepare(`DELETE FROM alert_events WHERE device_id = ?`).run(deviceId);
+    return Number(res.changes ?? 0);
+  }
+
   getStats(deviceId: string): StorageStats {
     if (!this.db || !deviceId) {
       return {

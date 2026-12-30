@@ -64,4 +64,21 @@ describe('buildEnergySankey', () => {
     });
     expect(model.hasData).toBe(false);
   });
+
+  it('accounts for unallocated grid import as explicit losses instead of dropping kWh', () => {
+    const model = buildEnergySankey({
+      pvYieldKwh: 7.45,
+      loadConsumptionKwh: 7.65,
+      gridExportKwh: 0,
+      gridImportKwh: 5.7,
+      batteryChargeKwh: 4.38,
+      batteryDischargeKwh: 0.2,
+      selfSufficiencyPct: 25,
+      selfConsumptionPct: 100,
+    });
+    expect(model.unallocatedKwh).toBe(1.32);
+    const loss = model.links.find((l) => l.id === 'grid-loss');
+    expect(loss?.kwh).toBe(1.32);
+    expect(loss?.to).toBe('losses');
+  });
 });
