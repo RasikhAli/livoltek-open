@@ -10,14 +10,19 @@ import type {
   ServerRegion,
 } from '../../server/types';
 
+function clientTzQuery(): string {
+  const offsetMin = -new Date().getTimezoneOffset();
+  return `tzOffset=${encodeURIComponent(String(offsetMin))}`;
+}
+
 export async function fetchDashboard(): Promise<DashboardSnapshot> {
-  const res = await fetch('/api/dashboard');
+  const res = await fetch(`/api/dashboard?${clientTzQuery()}`);
   if (!res.ok) throw new Error(`Failed to load dashboard (HTTP ${res.status})`);
   return (await res.json()) as DashboardSnapshot;
 }
 
 export async function triggerRefresh(): Promise<DashboardSnapshot> {
-  const res = await fetch('/api/refresh', { method: 'POST' });
+  const res = await fetch(`/api/refresh?${clientTzQuery()}`, { method: 'POST' });
   if (!res.ok) throw new Error(`Refresh failed (HTTP ${res.status})`);
   return (await res.json()) as DashboardSnapshot;
 }
@@ -92,7 +97,7 @@ export async function testConnection(payload: {
 export async function saveConfigApi(
   payload: SaveConfigInput
 ): Promise<{ ok: boolean; config: PublicConfig; snapshot: DashboardSnapshot; error?: string }> {
-  const res = await fetch('/api/config', {
+  const res = await fetch(`/api/config?${clientTzQuery()}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -127,7 +132,7 @@ export async function fetchHistoryRange(
   dailyHistory: DailyHistoryPoint[];
   hasData: boolean;
 }> {
-  const res = await fetch(`/api/history?range=${encodeURIComponent(range)}`);
+  const res = await fetch(`/api/history?range=${encodeURIComponent(range)}&${clientTzQuery()}`);
   if (!res.ok) throw new Error(`History failed (HTTP ${res.status})`);
   return (await res.json()) as {
     ok: boolean;
@@ -168,7 +173,7 @@ export async function switchDeviceApi(deviceId: string): Promise<{
   snapshot?: DashboardSnapshot;
   error?: string;
 }> {
-  const res = await fetch('/api/devices/switch', {
+  const res = await fetch(`/api/devices/switch?${clientTzQuery()}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ deviceId }),

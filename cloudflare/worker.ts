@@ -3,8 +3,10 @@ import {
   buildDashboardSnapshot,
   buildPortalSnapshot,
   buildUnconfiguredSnapshot,
+  dateKeyWithOffset,
   formatShortDate,
-  localDateKey,
+  formatTimeLabelWithOffset,
+  ianaTimezoneOffsetMin,
   parsePortalDaySample,
   type IntegratedPortalEnergy,
   type RawDeviceParameters,
@@ -176,15 +178,30 @@ async function fetchPortalDaySample(
   );
 }
 
+function resolveRequestTzOffsetMin(request: Request, url: URL): number {
+  const q = url.searchParams.get('tzOffset');
+  if (q !== null && q.trim() !== '') {
+    const n = Number(q);
+    if (Number.isFinite(n) && n >= -720 && n <= 840) {
+      return Math.round(n);
+    }
+  }
+  const cfTz = (request as Request & { cf?: { timezone?: string } }).cf?.timezone;
+  const cfOffset = ianaTimezoneOffsetMin(cfTz);
+  if (cfOffset !== null) return cfOffset;
+  return 0;
+}
+
 async function fetchPortalLiveSnapshot(
   session: WorkerSession,
-  includeWeek = false
+  includeWeek = false,
+  tzOffsetMin = 0
 ): Promise<DashboardSnapshot> {
   const appCfg = sessionToAppConfig(session);
   const baseUrl = resolvePortalUrl(session.serverRegion, session.customServerUrl);
   const token = session.portalToken;
   const now = Date.now();
-  const todayStr = localDateKey(new Date(now));
+  const todayStr = dateKeyWithOffset(now, tzOffsetMin);
 
   if (!token || !session.portalDeviceId) {
     return buildUnconfiguredSnapshot({
@@ -261,7 +278,7 @@ async function fetchPortalLiveSnapshot(
       } else if (k === 'alarms' && Array.isArray(r.value)) {
         alarms = r.value as Record<string, unknown>[];
       } else if (k === 'daySample' && Array.isArray(r.value)) {
-        const parsed = parsePortalDaySample(r.value as StationDaySample, now, true);
+        const parsed = parsePortalDaySample(r.value as StationDaySample, now, true, tzOffsetMin);
         if (parsed.energy.hasRealData && parsed.points.length > 0) {
           todayCurve = parsed.points;
           todayIntegrated = parsed.energy;
@@ -282,7 +299,7 @@ async function fetchPortalLiveSnapshot(
   if (includeWeek && stationId && okCount > 0) {
     const prevDays: string[] = [];
     for (let d = 6; d >= 1; d--) {
-      prevDays.push(localDateKey(new Date(now - d * 86_400_000)));
+      prevDays.push(dateKeyWithOffset(now - d * 86_400_000, tzOffsetMin));
     }
     const weekRes = await Promise.allSettled(
       prevDays.map((ds) => fetchPortalDaySample(baseUrl, token, stationId, ds))
@@ -290,7 +307,7 @@ async function fetchPortalLiveSnapshot(
     for (let i = 0; i < prevDays.length; i++) {
       const wr = weekRes[i];
       if (wr.status === 'fulfilled' && Array.isArray(wr.value)) {
-        const parsed = parsePortalDaySample(wr.value, now, false);
+        const parsed = parsePortalDaySample(wr.value, now, false, tzOffsetMin);
         if (parsed.energy.hasRealData) {
           dailyHistory.push({
             date: prevDays[i],
@@ -326,6 +343,41 @@ async function fetchPortalLiveSnapshot(
     todayIntegrated,
     params
   );
+
+  // Append live energyStorageInfo reading to powerCurve so Power Timeline & KPI sparklines
+  // reflect live power immediately between Livoltek's 5-minute getToCSample buckets.
+  if (info) {
+    let liveTs = snap.powerFlow.timestamp || now;
+    if (liveTs > now + 120_000) liveTs = now;
+    if (dateKeyWithOffset(liveTs, tzOffsetMin) === todayStr && now - liveTs < 30 * 60_000) {
+      const signedGrid =
+        snap.powerFlow.gridDirection === 'exporting'
+          ? -Math.abs(snap.powerFlow.gridKw)
+          : snap.powerFlow.gridDirection === 'importing'
+            ? Math.abs(snap.powerFlow.gridKw)
+            : 0;
+      const signedBat =
+        snap.powerFlow.batteryDirection === 'charging'
+          ? Math.abs(snap.powerFlow.batteryKw)
+          : snap.powerFlow.batteryDirection === 'discharging'
+            ? -Math.abs(snap.powerFlow.batteryKw)
+            : 0;
+      const livePt: PowerCurvePoint = {
+        ts: liveTs,
+        timeLabel: formatTimeLabelWithOffset(liveTs, tzOffsetMin),
+        pvKw: snap.powerFlow.pvKw,
+        loadKw: snap.powerFlow.loadKw,
+        gridKw: signedGrid,
+        batteryKw: signedBat,
+        socPct: snap.powerFlow.batterySoc,
+      };
+      if (todayCurve.length === 0 || liveTs > todayCurve[todayCurve.length - 1].ts + 20_000) {
+        todayCurve.push(livePt);
+      } else if (liveTs >= todayCurve[todayCurve.length - 1].ts) {
+        todayCurve[todayCurve.length - 1] = livePt;
+      }
+    }
+  }
 
   // Optional live keyless weather (only when user explicitly configured lat/lon)
   const weatherSvc = new WeatherService();
@@ -420,11 +472,12 @@ async function fetchOpenApiLiveSnapshot(session: WorkerSession): Promise<Dashboa
 
 async function fetchSessionSnapshot(
   session: WorkerSession,
-  includeWeek = false
+  includeWeek = false,
+  tzOffsetMin = 0
 ): Promise<DashboardSnapshot> {
   if (!session.configured) return buildUnconfiguredSnapshot();
   if (session.authMode === 'openapi') return fetchOpenApiLiveSnapshot(session);
-  return fetchPortalLiveSnapshot(session, includeWeek);
+  return fetchPortalLiveSnapshot(session, includeWeek, tzOffsetMin);
 }
 
 export default {
@@ -436,6 +489,8 @@ export default {
     if (!pathname.startsWith('/api/')) {
       return env.ASSETS.fetch(request);
     }
+
+    const tzOffsetMin = resolveRequestTzOffsetMin(request, url);
 
     const cookies = parseCookies(request.headers.get('Cookie'));
     const session =
@@ -642,7 +697,7 @@ export default {
         headers.append('Set-Cookie', buildSetCookie(SESSION_COOKIE_NAME, encoded, request.url, 30 * 86400));
         headers.append('Set-Cookie', buildSetCookie(TEMP_PORTAL_TOKEN_COOKIE, '', request.url, 0));
 
-        const snapshot = await fetchSessionSnapshot(next, false);
+        const snapshot = await fetchSessionSnapshot(next, false, tzOffsetMin);
         return jsonResp({ ok: true, config: sessionToPublicConfig(next), snapshot }, 200, headers);
       }
 
@@ -667,7 +722,7 @@ export default {
         const encoded = await encodeCookieValue(next, env.SESSION_SECRET);
         const headers = new Headers();
         headers.append('Set-Cookie', buildSetCookie(SESSION_COOKIE_NAME, encoded, request.url, 30 * 86400));
-        const snapshot = await fetchSessionSnapshot(next, false);
+        const snapshot = await fetchSessionSnapshot(next, false, tzOffsetMin);
         return jsonResp({ ok: true, config: sessionToPublicConfig(next), snapshot }, 200, headers);
       }
 
@@ -686,7 +741,7 @@ export default {
 
       // ── Live Dashboard / Manual Refresh ───────────────────────────────
       if (pathname === '/api/dashboard' || pathname === '/api/refresh') {
-        const snapshot = await fetchSessionSnapshot(session, false);
+        const snapshot = await fetchSessionSnapshot(session, false, tzOffsetMin);
         return jsonResp(snapshot);
       }
 
@@ -694,15 +749,15 @@ export default {
       if (pathname === '/api/history') {
         const range = url.searchParams.get('range') || 'today';
         if (!session.configured || session.authMode !== 'portal' || !session.portalToken) {
-          const snap = await fetchSessionSnapshot(session, false);
+          const snap = await fetchSessionSnapshot(session, false, tzOffsetMin);
           return jsonResp({ ok: true, range, points: snap.powerCurve, dailyHistory: snap.dailyHistory, hasData: snap.powerCurve.length > 0 });
         }
         const baseUrl = resolvePortalUrl(session.serverRegion, session.customServerUrl);
         const stationId = session.portalStationId || session.siteId;
         if (range === 'yesterday' && stationId) {
-          const yDate = localDateKey(new Date(Date.now() - 86_400_000));
+          const yDate = dateKeyWithOffset(Date.now() - 86_400_000, tzOffsetMin);
           const series = await fetchPortalDaySample(baseUrl, session.portalToken, stationId, yDate);
-          const parsed = parsePortalDaySample(series, Date.now(), false);
+          const parsed = parsePortalDaySample(series, Date.now(), false, tzOffsetMin);
           return jsonResp({
             ok: true,
             range,
@@ -713,7 +768,7 @@ export default {
             hasData: parsed.energy.hasRealData,
           });
         }
-        const snap = await fetchSessionSnapshot(session, range !== 'today');
+        const snap = await fetchSessionSnapshot(session, range !== 'today', tzOffsetMin);
         return jsonResp({
           ok: true,
           range,

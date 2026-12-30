@@ -188,8 +188,13 @@ export interface IntegratedPortalEnergy {
 export function parsePortalDaySample(
   series: StationDaySample,
   nowMs: number = Date.now(),
-  trimToNow = true
+  trimToNow = true,
+  tzOffsetMin?: number
 ): { points: PowerCurvePoint[]; energy: IntegratedPortalEnergy } {
+  const offsetMin =
+    typeof tzOffsetMin === 'number' && Number.isFinite(tzOffsetMin)
+      ? tzOffsetMin
+      : -new Date(nowMs).getTimezoneOffset();
   const batArr = series[0] ?? [];
   const pvArr = series[1] ?? [];
   const loadArr = series[2] ?? [];
@@ -219,9 +224,8 @@ export function parsePortalDaySample(
       socArr[i]?.datetime ||
       '';
     if (!dtStr) continue;
-    const parsedTs = Date.parse(dtStr.replace(' ', 'T'));
-    if (!Number.isFinite(parsedTs)) continue;
-    if (trimToNow && parsedTs > nowMs + 60_000) continue;
+    const parsedDt = parseWallClockMs(dtStr, offsetMin);
+    if (!parsedDt) continue;
 
     const bat = batArr[i]?.value ?? 0;
     const pv = pvArr[i]?.value ?? 0;
@@ -235,6 +239,10 @@ export function parsePortalDaySample(
         gridArr[i]?.original ||
         socArr[i]?.original
     );
+
+    // Trim future empty placeholder slots using timezone-aware wall-clock comparison;
+    // never discard samples Livoltek explicitly marked original=true.
+    if (trimToNow && !orig && parsedDt.ts > nowMs + 60_000) continue;
 
     if (orig || pv > 0 || load > 0 || Math.abs(grid) > 0 || Math.abs(bat) > 0) {
       hasRealData = true;
@@ -252,8 +260,8 @@ export function parsePortalDaySample(
     rawPoints.push({
       orig,
       pt: {
-        ts: parsedTs,
-        timeLabel: formatTimeLabel(parsedTs),
+        ts: parsedDt.ts,
+        timeLabel: parsedDt.timeLabel,
         pvKw: round(pv, 3) ?? 0,
         loadKw: round(load, 3) ?? 0,
         gridKw: round(grid, 3) ?? 0,
@@ -441,6 +449,99 @@ function toTimestampMs(val: unknown): number | null {
 
 export function localDateKey(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/**
+ * Computes YYYY-MM-DD in a specific UTC offset (minutes East of UTC, e.g., +300 for UTC+5).
+ * Works identically on UTC runtimes like Cloudflare Workers and local Node hosts.
+ */
+export function dateKeyWithOffset(ms: number, tzOffsetMin: number): string {
+  const shifted = new Date(ms + tzOffsetMin * 60_000);
+  return `${shifted.getUTCFullYear()}-${String(shifted.getUTCMonth() + 1).padStart(2, '0')}-${String(shifted.getUTCDate()).padStart(2, '0')}`;
+}
+
+/**
+ * Formats HH:MM in a specific UTC offset (minutes East of UTC).
+ */
+export function formatTimeLabelWithOffset(ms: number, tzOffsetMin: number): string {
+  const shifted = new Date(ms + tzOffsetMin * 60_000);
+  return `${String(shifted.getUTCHours()).padStart(2, '0')}:${String(shifted.getUTCMinutes()).padStart(2, '0')}`;
+}
+
+/**
+ * Resolves an explicit offset string ("UTC+5", "GMT+05:30", "+05:00") or IANA timezone
+ * ("Asia/Karachi", "America/New_York") into minutes East of UTC at refMs.
+ */
+export function ianaTimezoneOffsetMin(
+  tz: string | null | undefined,
+  refMs: number = Date.now()
+): number | null {
+  if (!tz || typeof tz !== 'string') return null;
+  const s = tz.trim();
+  if (!s) return null;
+  const numMatch = /^(?:UTC|GMT)?\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?$/i.exec(s);
+  if (numMatch) {
+    const sign = numMatch[1] === '-' ? -1 : 1;
+    const h = Number(numMatch[2]);
+    const m = Number(numMatch[3] || '0');
+    if (h <= 14 && m < 60) return sign * (h * 60 + m);
+  }
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: s,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(new Date(refMs));
+    const get = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 'NaN');
+    const y = get('year');
+    const mo = get('month');
+    const d = get('day');
+    const h = get('hour') % 24;
+    const mi = get('minute');
+    const sec = get('second');
+    if (!Number.isFinite(y) || !Number.isFinite(mo) || !Number.isFinite(d)) return null;
+    const asUtc = Date.UTC(y, mo - 1, d, h, mi, sec);
+    return Math.round((asUtc - refMs) / 60_000);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Parses Livoltek's timezone-naive wall-clock datetime ("YYYY-MM-DD HH:MM:SS") into exact
+ * UTC epoch milliseconds using tzOffsetMin (minutes East of UTC) while preserving HH:MM.
+ */
+export function parseWallClockMs(
+  dtStr: string,
+  tzOffsetMin: number
+): { ts: number; timeLabel: string } | null {
+  const s = dtStr.trim();
+  if (!s) return null;
+  // If string already specifies explicit Z or ±HH:MM offset, parse directly
+  if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(s)) {
+    const parsed = Date.parse(s.replace(' ', 'T'));
+    if (!Number.isFinite(parsed)) return null;
+    return { ts: parsed, timeLabel: formatTimeLabelWithOffset(parsed, tzOffsetMin) };
+  }
+  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/.exec(s);
+  if (m) {
+    const y = Number(m[1]);
+    const mo = Number(m[2]);
+    const d = Number(m[3]);
+    const hh = Number(m[4]);
+    const mm = Number(m[5]);
+    const ss = Number(m[6] || '0');
+    const ts = Date.UTC(y, mo - 1, d, hh, mm, ss) - tzOffsetMin * 60_000;
+    return { ts, timeLabel: `${m[4]}:${m[5]}` };
+  }
+  const fallback = Date.parse(s.replace(' ', 'T'));
+  if (!Number.isFinite(fallback)) return null;
+  return { ts: fallback, timeLabel: formatTimeLabelWithOffset(fallback, tzOffsetMin) };
 }
 
 function parseEntryDateKey(rawTs: unknown): string | null {

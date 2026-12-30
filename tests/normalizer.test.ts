@@ -3,6 +3,9 @@ import { DEFAULT_CONFIG } from '../server/configStore';
 import {
   buildDashboardSnapshot,
   buildPortalSnapshot,
+  dateKeyWithOffset,
+  formatTimeLabelWithOffset,
+  ianaTimezoneOffsetMin,
   parseBatteryLimits,
   parsePortalDaySample,
   parsePvStrings,
@@ -315,5 +318,40 @@ describe('Round 2 normalizer hardening', () => {
     );
     expect(reported.battery.powerSource).toBe('inverter');
     expect(reported.powerFlow.batteryKw).toBe(1.25);
+  });
+
+  it('handles UTC-vs-local timezone offsets without truncating evening samples on Cloudflare Workers', () => {
+    // 2026-12-30T19:30:00Z is already 2026-12-31 00:30 in Asia/Karachi (UTC+5)
+    const rolloverUtc = Date.UTC(2026, 11, 30, 19, 30, 0);
+    expect(dateKeyWithOffset(rolloverUtc, 0)).toBe('2026-12-30');
+    expect(dateKeyWithOffset(rolloverUtc, 300)).toBe('2026-12-31');
+    expect(formatTimeLabelWithOffset(rolloverUtc, 300)).toBe('00:30');
+    expect(ianaTimezoneOffsetMin('Asia/Karachi', rolloverUtc)).toBe(300);
+    expect(ianaTimezoneOffsetMin('UTC+05:30', rolloverUtc)).toBe(330);
+
+    // At 20:05 PKT (15:05 UTC), Livoltek returns wall-clock strings up to 23:55
+    const nowUtcMs = Date.UTC(2026, 11, 30, 15, 5, 0);
+    const base = '2026-12-30';
+    const mk = (hhmm: string, value: number | null, original: boolean) => ({
+      datetime: `${base} ${hhmm}:00`,
+      value,
+      original,
+    });
+    const series = {
+      0: [mk('15:00', 0, true), mk('19:55', -0.5, true), mk('20:05', 0, false), mk('20:10', 0, false)],
+      1: [mk('15:00', 1.2, true), mk('19:55', 0, true), mk('20:05', 0, false), mk('20:10', 0, false)],
+      2: [mk('15:00', 1.0, true), mk('19:55', 1.8, true), mk('20:05', 0, false), mk('20:10', 0, false)],
+      3: [mk('15:00', 0, true), mk('19:55', 1.83, true), mk('20:05', 0, false), mk('20:10', 0, false)],
+      6: [mk('15:00', 90, true), mk('19:55', 44, true), mk('20:05', null, false), mk('20:10', null, false)],
+    };
+
+    const parsedPkt = parsePortalDaySample(series, nowUtcMs, true, 300);
+    expect(parsedPkt.points.map((p) => p.timeLabel)).toEqual(['15:00', '19:55', '20:05']);
+    expect(parsedPkt.points[1].gridKw).toBe(1.83);
+    expect(parsedPkt.points[1].socPct).toBe(44);
+
+    // Even if tzOffsetMin is 0 (UTC fallback), original=true evening points must NOT be dropped
+    const parsedUtcFallback = parsePortalDaySample(series, nowUtcMs, true, 0);
+    expect(parsedUtcFallback.points.some((p) => p.timeLabel === '19:55' && p.gridKw === 1.83)).toBe(true);
   });
 });
