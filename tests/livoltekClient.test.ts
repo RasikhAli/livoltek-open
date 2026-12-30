@@ -179,4 +179,43 @@ describe('LivoltekClient reactive re-login', () => {
     expect(res).toEqual({ pvPower: 2.5 });
     expect(loginCount).toBe(2);
   });
+
+  it('invokes globalThis.fetch with globalThis as this (Cloudflare Workers safe)', async () => {
+    const validJwt = makeJwt(Math.floor(Date.now() / 1000) + 7200);
+    const origFetch = globalThis.fetch;
+    let calls = 0;
+    globalThis.fetch = function (this: unknown, input: string | URL | Request) {
+      if (this !== globalThis) {
+        throw new TypeError('Illegal invocation: function called with incorrect `this` reference.');
+      }
+      calls++;
+      const url = String(input);
+      if (url.endsWith('/hess/api/login')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ code: '200', message: 'SUCCESS', data: { msgCode: 'operate.success', data: validJwt } }),
+            { status: 200 }
+          )
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ code: '200', message: 'SUCCESS', data: { pvPower: 1.5 } }), {
+          status: 200,
+        })
+      );
+    } as typeof fetch;
+    try {
+      const client = new LivoltekClient({
+        baseUrl: 'https://api.livoltek-portal.com:8081',
+        secuid: 'sec1',
+        key: 'key1',
+        userToken: 'tok1',
+      });
+      const res = await client.getCurrentPowerFlow('123');
+      expect(res).toEqual({ pvPower: 1.5 });
+      expect(calls).toBe(2);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });

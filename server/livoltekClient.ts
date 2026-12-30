@@ -184,7 +184,7 @@ export class LivoltekClient {
     this.key = opts.key;
     this.userToken = opts.userToken.trim();
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    this.fetchImpl = opts.fetchImpl ?? globalThis.fetch;
+    this.fetchImpl = opts.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
   }
 
   get tokenExpiresAt(): number | null {

@@ -332,4 +332,33 @@ describe('readUnitNum & buildPortalSnapshot', () => {
     expect(snap.alarms.records[0].time).toBe('2026-01-15 19:17:28 UTC');
     expect(snap.alarms.records[0].status).toBe('Active');
   });
+
+  it('invokes globalThis.fetch with globalThis as this (Cloudflare Workers safe)', async () => {
+    const origFetch = globalThis.fetch;
+    let calledWithGlobalThis = false;
+    globalThis.fetch = function (this: unknown) {
+      if (this !== globalThis) {
+        throw new TypeError('Illegal invocation: function called with incorrect `this` reference.');
+      }
+      calledWithGlobalThis = true;
+      return Promise.resolve(
+        new Response(JSON.stringify({ msg_code: 'operate.success', data: { id: 'img-1', image: 'abc' } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+    } as typeof fetch;
+    try {
+      const client = new LivoltekPortalClient({
+        baseUrl: 'https://evs.livoltek-portal.com',
+        account: 'test@example.com',
+        passwordMd5: '0'.repeat(32),
+      });
+      const captcha = await client.getCaptcha();
+      expect(calledWithGlobalThis).toBe(true);
+      expect(captcha.imageId).toBe('img-1');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });

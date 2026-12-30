@@ -167,7 +167,7 @@ export class LivoltekPortalClient {
     this.accountType = opts.accountType ?? (this.account.includes('@') ? 'email' : 'phone');
     this.passwordMd5 = opts.passwordMd5;
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    this.fetchImpl = opts.fetchImpl ?? globalThis.fetch;
+    this.fetchImpl = opts.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
   }
 
   get tokenExpiresAt(): number | null {
