@@ -1,5 +1,15 @@
 import { useEffect, useState } from 'react';
-import { Banknote, CheckCircle2, Info, Loader2 } from 'lucide-react';
+import {
+  Bar,
+  CartesianGrid,
+  ComposedChart,
+  Line,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import { Banknote, CheckCircle2, Cloud, Info, Loader2 } from 'lucide-react';
 import type { DashboardSnapshot, PublicConfig, TariffConfig } from '../../server/types';
 import { calculateFinancials } from '../analytics/financial';
 import { saveConfigApi } from '../lib/api';
@@ -44,6 +54,35 @@ function ToggleSwitch({
   );
 }
 
+interface CostTooltipProps {
+  active?: boolean;
+  label?: string;
+  currency: string;
+  payload?: Array<{ name?: string; value?: number | null; color?: string; dataKey?: string }>;
+}
+
+function CostChartTooltip({ active, label, currency, payload }: CostTooltipProps) {
+  if (!active || !payload || payload.length === 0) return null;
+  const rows = payload.filter((p) => typeof p.value === 'number' && Number.isFinite(p.value));
+  if (rows.length === 0) return null;
+  return (
+    <div className="chart-tooltip">
+      <div className="chart-tooltip__title">{label}</div>
+      {rows.map((entry) => (
+        <div key={String(entry.dataKey)} className="chart-tooltip__row">
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--ink-secondary)' }}>
+            <span className="kv-dot" style={{ background: entry.color, borderRadius: 2 }} />
+            {entry.name}
+          </span>
+          <span style={{ color: 'var(--ink-primary)', fontWeight: 600 }}>
+            {currency} {Math.round(entry.value ?? 0).toLocaleString()}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function CostView({ snapshot, config, onConfigUpdated }: CostViewProps) {
   const initialTariff: TariffConfig = config?.tariff ?? {
     enabled: false,
@@ -79,6 +118,13 @@ export function CostView({ snapshot, config, onConfigUpdated }: CostViewProps) {
   const [billingCycleDay, setBillingCycleDay] = useState(
     String(initialTariff.billingCycleDay ?? 1)
   );
+  const [monthlyBudget, setMonthlyBudget] = useState(
+    initialTariff.monthlyBudget ? String(initialTariff.monthlyBudget) : ''
+  );
+  const [chartMode, setChartMode] = useState<'daily' | 'monthly'>('daily');
+  const [showSavings, setShowSavings] = useState(true);
+  const [showCumulative, setShowCumulative] = useState(false);
+
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
@@ -98,6 +144,7 @@ export function CostView({ snapshot, config, onConfigUpdated }: CostViewProps) {
     setFixedCharge(config.tariff.fixedCharge ? String(config.tariff.fixedCharge) : '');
     setTaxPct(config.tariff.taxPct ? String(config.tariff.taxPct) : '');
     setBillingCycleDay(String(config.tariff.billingCycleDay ?? 1));
+    setMonthlyBudget(config.tariff.monthlyBudget ? String(config.tariff.monthlyBudget) : '');
   }, [config?.tariff]);
 
   const draftTariff: TariffConfig = {
@@ -114,10 +161,17 @@ export function CostView({ snapshot, config, onConfigUpdated }: CostViewProps) {
     fixedCharge: Number(fixedCharge) > 0 ? Number(fixedCharge) : 0,
     taxPct: Number(taxPct) > 0 ? Math.min(100, Number(taxPct)) : 0,
     billingCycleDay: Math.max(1, Math.min(28, Number(billingCycleDay) || 1)),
+    monthlyBudget: Number(monthlyBudget) > 0 ? Number(monthlyBudget) : undefined,
   };
 
   // Live calculation preview against draft OR saved tariff
   const preview = calculateFinancials(snapshot, enabled ? draftTariff : config?.tariff);
+
+  const storageNote = config?.d1Synced
+    ? 'Synced across devices via Cloudflare D1'
+    : snapshot.storage?.backend === 'sqlite'
+      ? 'Stored strictly on your local computer in data/config.json'
+      : 'Stored in your encrypted browser session cookie';
 
   async function handleSave() {
     if (enabled && draftTariff.importRate <= 0) {
@@ -140,13 +194,26 @@ export function CostView({ snapshot, config, onConfigUpdated }: CostViewProps) {
         return;
       }
       onConfigUpdated(res.config, res.snapshot);
-      setSavedMsg('Tariff settings saved locally');
+      setSavedMsg(
+        res.config.d1Synced
+          ? 'Tariff settings saved & synced across devices'
+          : 'Tariff settings saved'
+      );
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : 'Save failed');
     } finally {
       setSaving(false);
     }
   }
+
+  const confidenceLabel =
+    preview?.projectionConfidence === 'high'
+      ? `High confidence · ${preview.completedDaysCount} completed days`
+      : preview?.projectionConfidence === 'medium'
+        ? `Medium confidence · ${preview.completedDaysCount} completed days`
+        : preview && preview.completedDaysCount > 0
+          ? `Low confidence · ${preview.completedDaysCount} completed day`
+          : 'Low confidence · today only (in progress)';
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-5)' }}>
@@ -155,14 +222,14 @@ export function CostView({ snapshot, config, onConfigUpdated }: CostViewProps) {
           <div className="notice-banner">
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
               <Info size={15} />
-              All monetary figures are <strong>estimates</strong> from your configured tariff ({preview.currency} {preview.effectiveImportRate}/kWh effective) — fixed charges, fuel adjustments, and utility taxes are not included unless modeled on your bill.
+              Only <strong>grid import</strong> (minus export credit) counts as electricity cost. Solar PV &amp; stored solar discharge count strictly as <strong>Solar Savings</strong>. Effective rate today: {preview.currency} {preview.effectiveImportRate}/kWh.
             </span>
             <span className="tag">Estimated</span>
           </div>
 
           <div className="kpi-grid-4">
             <div className="stat-card">
-              <span className="panel__sub">Estimated Import Cost (Today)</span>
+              <span className="panel__sub">Grid Import Cost (Today)</span>
               <div className="stat-card__val" style={{ color: 'var(--energy-import-ink)' }}>
                 {preview.currency} {preview.importCostToday.toLocaleString()}
               </div>
@@ -176,7 +243,7 @@ export function CostView({ snapshot, config, onConfigUpdated }: CostViewProps) {
               <div className="stat-card__val" style={{ color: 'var(--energy-solar-ink)' }}>
                 {preview.currency} {preview.solarSavingsToday.toLocaleString()}
               </div>
-              <span className="field-hint">Value of self-consumed solar energy</span>
+              <span className="field-hint">Self-consumed PV (never billed)</span>
             </div>
 
             <div className="stat-card">
@@ -190,14 +257,17 @@ export function CostView({ snapshot, config, onConfigUpdated }: CostViewProps) {
             </div>
 
             <div className="stat-card">
-              <span className="panel__sub">Projected 30-Day Bill</span>
+              <span className="panel__sub">Projected Cycle Bill</span>
               <div className="stat-card__val">
                 {preview.projectedMonthlyBill !== null
                   ? `${preview.currency} ${preview.projectedMonthlyBill.toLocaleString()}`
                   : '—'}
               </div>
               <span className="field-hint">
-                Incl. fixed &amp; tax · {preview.daysSampled} real day{preview.daysSampled === 1 ? '' : 's'}
+                {confidenceLabel}
+                {preview.budgetVariancePct !== null
+                  ? ` · ${preview.budgetVariancePct > 0 ? '+' : ''}${preview.budgetVariancePct}% vs budget`
+                  : ''}
               </span>
             </div>
           </div>
@@ -207,16 +277,32 @@ export function CostView({ snapshot, config, onConfigUpdated }: CostViewProps) {
               <div>
                 <h2 className="panel__title">Billing Cycle Estimate</h2>
                 <p className="panel__sub">
-                  Cycle started {preview.cycleStartDate} (day {preview.cycleDaysElapsed} elapsed)
+                  {preview.cycleStartDate} → {preview.cycleEndDate} (day {preview.cycleDaysElapsed} of {preview.daysInCycle})
                 </p>
               </div>
-              <span className="tag">Estimated</span>
+              <span className={`tag ${preview.projectionConfidence === 'low' ? 'tag--warn' : 'tag--ok'}`}>
+                {preview.projectionConfidence === 'low' ? 'Early Estimate' : 'Estimated'}
+              </span>
             </div>
             <div className="kv-list">
               <div className="kv-row">
-                <span className="kv-label">Recorded Cycle Energy Charge</span>
+                <span className="kv-label">Recorded Cycle Grid Cost (Actual)</span>
                 <span className="kv-value tabular">{preview.currency} {preview.cycleEnergyCost.toLocaleString()}</span>
               </div>
+              <div className="kv-row">
+                <span className="kv-label">Recorded Cycle Solar Savings (Avoided)</span>
+                <span className="kv-value tabular" style={{ color: 'var(--energy-solar-ink)' }}>
+                  {preview.currency} {preview.cycleSolarSavings.toLocaleString()}
+                </span>
+              </div>
+              {preview.expectedDailyCost !== null && preview.remainingDays > 0 && (
+                <div className="kv-row">
+                  <span className="kv-label">Projected Remaining ({preview.remainingDays} days × {preview.currency} {Math.round(preview.expectedDailyCost).toLocaleString()}/day)</span>
+                  <span className="kv-value tabular">
+                    {preview.currency} {Math.round(preview.expectedDailyCost * preview.remainingDays).toLocaleString()}
+                  </span>
+                </div>
+              )}
               <div className="kv-row">
                 <span className="kv-label">Monthly Fixed Charge</span>
                 <span className="kv-value tabular">{preview.currency} {preview.fixedChargeMonthly.toLocaleString()}</span>
@@ -225,6 +311,12 @@ export function CostView({ snapshot, config, onConfigUpdated }: CostViewProps) {
                 <span className="kv-label">Tax / Utility Adjustment ({preview.taxPct}%)</span>
                 <span className="kv-value tabular">{preview.currency} {preview.cycleTaxAmount.toLocaleString(undefined, { maximumFractionDigits: 2 })}</span>
               </div>
+              {preview.monthlyBudget !== null && (
+                <div className="kv-row">
+                  <span className="kv-label">Monthly Budget Target</span>
+                  <span className="kv-value tabular">{preview.currency} {preview.monthlyBudget.toLocaleString()}</span>
+                </div>
+              )}
               {preview.netMeteringCarryCredit > 0 && (
                 <div className="kv-row">
                   <span className="kv-label">Net-Metering Carry-Forward Credit</span>
@@ -233,6 +325,124 @@ export function CostView({ snapshot, config, onConfigUpdated }: CostViewProps) {
                   </span>
                 </div>
               )}
+            </div>
+          </section>
+
+          {/* Daily (Active Cycle) & Monthly Expected vs Actual Cost Chart */}
+          <section className="panel" aria-label="Expected vs Actual Cost Chart">
+            <div className="panel__head">
+              <div>
+                <h2 className="panel__title">
+                  {chartMode === 'daily'
+                    ? 'Daily Cost: Actual vs Expected (Active Cycle)'
+                    : 'Monthly Cost & Solar Savings'}
+                </h2>
+                <p className="panel__sub">
+                  {chartMode === 'daily'
+                    ? `${preview.cycleStartDate} → ${preview.cycleEndDate} · ${preview.budgetDailyTarget !== null ? `Expected baseline from monthly budget (${preview.currency} ${preview.budgetDailyTarget}/day)` : `Expected baseline from rolling average (${preview.expectedDailyCost !== null ? `${preview.currency} ${Math.round(preview.expectedDailyCost)}/day` : '—'})`}`
+                    : `${preview.monthlySeries.length} month${preview.monthlySeries.length === 1 ? '' : 's'} with recorded telemetry${config?.d1Synced ? ' (synced in Cloudflare D1)' : ''}`}
+                </p>
+              </div>
+              <div className="toggle-row">
+                <button
+                  type="button"
+                  className={`toggle-btn ${chartMode === 'daily' ? 'is-active' : ''}`}
+                  onClick={() => setChartMode('daily')}
+                >
+                  Daily
+                </button>
+                <button
+                  type="button"
+                  className={`toggle-btn ${chartMode === 'monthly' ? 'is-active' : ''}`}
+                  onClick={() => setChartMode('monthly')}
+                >
+                  Monthly
+                </button>
+                {chartMode === 'daily' && (
+                  <button
+                    type="button"
+                    className={`toggle-btn ${showCumulative ? 'is-active' : ''}`}
+                    onClick={() => setShowCumulative((v) => !v)}
+                  >
+                    Cumulative
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={`toggle-btn ${showSavings ? 'is-active' : ''}`}
+                  onClick={() => setShowSavings((v) => !v)}
+                >
+                  Savings
+                </button>
+              </div>
+            </div>
+
+            <div style={{ width: '100%', height: 300 }}>
+              <ResponsiveContainer width="100%" height="100%">
+                {chartMode === 'daily' ? (
+                  showCumulative ? (
+                    <ComposedChart data={preview.dailySeries} margin={{ top: 10, right: 16, left: 6, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" vertical={false} />
+                      <XAxis dataKey="label" tick={{ fill: 'var(--ink-muted)', fontSize: 11 }} interval="preserveStartEnd" />
+                      <YAxis tick={{ fill: 'var(--ink-muted)', fontSize: 11 }} width={58} />
+                      <Tooltip content={<CostChartTooltip currency={preview.currency} />} />
+                      <Line
+                        type="monotone"
+                        dataKey="cumulativeProjected"
+                        name="Projected Cumulative"
+                        stroke="var(--ink-muted)"
+                        strokeWidth={2}
+                        strokeDasharray="5 4"
+                        dot={false}
+                        isAnimationActive={false}
+                      />
+                      <Line
+                        type="monotone"
+                        dataKey="cumulativeActual"
+                        name="Actual Cumulative"
+                        stroke="var(--energy-import)"
+                        strokeWidth={2.5}
+                        dot={false}
+                        isAnimationActive={false}
+                      />
+                    </ComposedChart>
+                  ) : (
+                    <ComposedChart data={preview.dailySeries} margin={{ top: 10, right: 16, left: 6, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" vertical={false} />
+                      <XAxis dataKey="label" tick={{ fill: 'var(--ink-muted)', fontSize: 11 }} interval="preserveStartEnd" />
+                      <YAxis tick={{ fill: 'var(--ink-muted)', fontSize: 11 }} width={58} />
+                      <Tooltip content={<CostChartTooltip currency={preview.currency} />} />
+                      <Bar dataKey="actualNetCost" name="Actual Grid Cost" fill="var(--energy-import)" radius={[4, 4, 0, 0]} isAnimationActive={false} />
+                      <Bar dataKey="projectedCost" name="Projected Cost" fill="var(--border-strong)" radius={[4, 4, 0, 0]} isAnimationActive={false} />
+                      {showSavings && (
+                        <Bar dataKey="solarSavings" name="Solar Savings" fill="var(--energy-solar)" radius={[4, 4, 0, 0]} isAnimationActive={false} />
+                      )}
+                      <Line
+                        type="monotone"
+                        dataKey="expectedBaseline"
+                        name={preview.budgetDailyTarget !== null ? 'Budget Target / Day' : 'Expected / Day'}
+                        stroke="var(--accent)"
+                        strokeWidth={2}
+                        strokeDasharray="5 4"
+                        dot={false}
+                        isAnimationActive={false}
+                      />
+                    </ComposedChart>
+                  )
+                ) : (
+                  <ComposedChart data={preview.monthlySeries} margin={{ top: 10, right: 16, left: 6, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" vertical={false} />
+                    <XAxis dataKey="label" tick={{ fill: 'var(--ink-muted)', fontSize: 11 }} />
+                    <YAxis tick={{ fill: 'var(--ink-muted)', fontSize: 11 }} width={58} />
+                    <Tooltip content={<CostChartTooltip currency={preview.currency} />} />
+                    <Bar dataKey="actualCost" name="Actual Grid Cost" stackId="bill" fill="var(--energy-import)" radius={[0, 0, 0, 0]} isAnimationActive={false} />
+                    <Bar dataKey="projectedExtra" name="Projected Remaining" stackId="bill" fill="var(--border-strong)" radius={[4, 4, 0, 0]} isAnimationActive={false} />
+                    {showSavings && (
+                      <Bar dataKey="solarSavings" name="Solar Savings" fill="var(--energy-solar)" radius={[4, 4, 0, 0]} isAnimationActive={false} />
+                    )}
+                  </ComposedChart>
+                )}
+              </ResponsiveContainer>
             </div>
           </section>
         </>
@@ -252,7 +462,10 @@ export function CostView({ snapshot, config, onConfigUpdated }: CostViewProps) {
         <div className="panel__head">
           <div>
             <h2 className="panel__title">Tariff &amp; Goal Configuration</h2>
-            <p className="panel__sub">Stored strictly on your local computer in <code>data/config.json</code></p>
+            <p className="panel__sub" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              {config?.d1Synced && <Cloud size={13} color="var(--state-ok)" />}
+              {storageNote}
+            </p>
           </div>
           <ToggleSwitch
             id="cost-enabled"
@@ -318,7 +531,30 @@ export function CostView({ snapshot, config, onConfigUpdated }: CostViewProps) {
           </div>
         </div>
 
-        <div className="form-grid form-grid--3" style={{ marginTop: 12 }}>
+        <div className="form-grid form-grid--2" style={{ marginTop: 12 }}>
+          <div className="field">
+            <label htmlFor="monthlyBudget">Monthly Bill Budget Target ({currency}, optional)</label>
+            <input
+              id="monthlyBudget"
+              type="number"
+              step="100"
+              min="0"
+              placeholder="Optional target (e.g. 12000)"
+              value={monthlyBudget}
+              onChange={(e) => setMonthlyBudget(e.target.value)}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="billingCycleDay">Billing Cycle Start Day (1–28)</label>
+            <input
+              id="billingCycleDay"
+              type="number"
+              min="1"
+              max="28"
+              value={billingCycleDay}
+              onChange={(e) => setBillingCycleDay(e.target.value)}
+            />
+          </div>
           <div className="field">
             <label htmlFor="fixedCharge">Monthly Fixed Charge ({currency}, optional)</label>
             <input
@@ -331,7 +567,6 @@ export function CostView({ snapshot, config, onConfigUpdated }: CostViewProps) {
               onChange={(e) => setFixedCharge(e.target.value)}
             />
           </div>
-
           <div className="field">
             <label htmlFor="taxPct">Tax / Adjustment (%, optional)</label>
             <input
@@ -343,18 +578,6 @@ export function CostView({ snapshot, config, onConfigUpdated }: CostViewProps) {
               placeholder="0"
               value={taxPct}
               onChange={(e) => setTaxPct(e.target.value)}
-            />
-          </div>
-
-          <div className="field">
-            <label htmlFor="billingCycleDay">Billing Cycle Start Day (1–28)</label>
-            <input
-              id="billingCycleDay"
-              type="number"
-              min="1"
-              max="28"
-              value={billingCycleDay}
-              onChange={(e) => setBillingCycleDay(e.target.value)}
             />
           </div>
         </div>
@@ -374,7 +597,6 @@ export function CostView({ snapshot, config, onConfigUpdated }: CostViewProps) {
             </span>
           </div>
 
-          {/* 24-Hour Interactive Tariff Schedule Preview (click any hour to adjust peak window!) */}
           <div style={{ marginTop: 12 }}>
             <div className="tariff-timeline" role="group" aria-label="Interactive 24-hour electricity tariff schedule">
               {Array.from({ length: 24 }, (_, h) => {

@@ -31,6 +31,7 @@ export const DEFAULT_TARIFF: TariffConfig = {
   fixedCharge: 0,
   taxPct: 0,
   billingCycleDay: 1,
+  monthlyBudget: undefined,
 };
 
 export const DEFAULT_ALERTS: AlertConfig = {
@@ -106,6 +107,13 @@ function sanitizeTariff(raw?: Partial<TariffConfig>, base: TariffConfig = DEFAUL
       : Number(goalRaw) > 0
         ? Number(goalRaw)
         : undefined;
+  const budgetRaw = raw?.monthlyBudget;
+  const monthlyBudget =
+    budgetRaw === undefined
+      ? base.monthlyBudget
+      : Number(budgetRaw) > 0
+        ? Math.min(10_000_000, Number(budgetRaw))
+        : undefined;
   return {
     enabled: raw?.enabled !== undefined ? Boolean(raw.enabled) : base.enabled,
     currency,
@@ -120,6 +128,7 @@ function sanitizeTariff(raw?: Partial<TariffConfig>, base: TariffConfig = DEFAUL
     fixedCharge: num(raw?.fixedCharge, base.fixedCharge ?? 0, 0, 1_000_000),
     taxPct: num(raw?.taxPct, base.taxPct ?? 0, 0, 100),
     billingCycleDay: Math.round(num(raw?.billingCycleDay, base.billingCycleDay ?? 1, 1, 28)),
+    monthlyBudget,
   };
 }
 

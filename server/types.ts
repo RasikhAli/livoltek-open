@@ -15,6 +15,7 @@ export interface TariffConfig {
   fixedCharge?: number;
   taxPct?: number;
   billingCycleDay?: number;
+  monthlyBudget?: number;
 }
 
 export interface AlertConfig {
@@ -90,7 +91,7 @@ export interface WeatherSnapshot {
 }
 
 export interface StorageStats {
-  backend: 'sqlite' | 'json';
+  backend: 'sqlite' | 'json' | 'd1';
   sampleCount: number;
   dailyCount: number;
   outageCount: number;
@@ -132,6 +133,7 @@ export interface AppConfig {
   weather: WeatherConfig;
   solarArray: ArrayConfig;
   savedDevices?: SavedDeviceEntry[];
+  d1Synced?: boolean;
 }
 
 export interface SaveConfigInput extends Partial<Omit<AppConfig, 'tariff' | 'alerts' | 'weather' | 'solarArray'>> {
@@ -174,6 +176,7 @@ export interface PublicConfig {
   weather: WeatherConfig;
   solarArray: ArrayConfig;
   savedDevices?: SavedDeviceEntry[];
+  d1Synced?: boolean;
 }
 
 export type ConnectionStatus = 'connected' | 'degraded' | 'disconnected' | 'unconfigured';
@@ -221,6 +224,9 @@ export interface DailyHistoryPoint {
   pvYieldKwh: number | null;
   gridImportKwh: number | null;
   gridExportKwh: number | null;
+  hourlyImportKwh?: number[];
+  hourlyExportKwh?: number[];
+  hourlyPvKwh?: number[];
 }
 
 export interface AlarmRecord {

@@ -183,6 +183,9 @@ export interface IntegratedPortalEnergy {
   gridExportKwh: number;
   batteryChargeKwh: number;
   batteryDischargeKwh: number;
+  hourlyImportKwh?: number[];
+  hourlyExportKwh?: number[];
+  hourlyPvKwh?: number[];
 }
 
 export function parsePortalDaySample(
@@ -210,6 +213,9 @@ export function parsePortalDaySample(
   let gridExport = 0;
   let batCharge = 0;
   let batDischarge = 0;
+  const hourlyImport = new Array<number>(24).fill(0);
+  const hourlyExport = new Array<number>(24).fill(0);
+  const hourlyPv = new Array<number>(24).fill(0);
   let hasRealData = false;
   let firstOrigIdx = -1;
 
@@ -256,6 +262,13 @@ export function parsePortalDaySample(
     if (bat >= 0) batCharge += bat * dtHours;
     else batDischarge += -bat * dtHours;
 
+    const hr = Number(parsedDt.timeLabel.slice(0, 2));
+    if (hr >= 0 && hr < 24) {
+      hourlyPv[hr] += Math.max(0, pv) * dtHours;
+      if (grid >= 0) hourlyImport[hr] += grid * dtHours;
+      else hourlyExport[hr] += -grid * dtHours;
+    }
+
     const isMissing = !orig && soc === null && pv === 0 && load === 0 && grid === 0 && bat === 0;
     rawPoints.push({
       orig,
@@ -286,6 +299,9 @@ export function parsePortalDaySample(
       gridExportKwh: round(gridExport, 2) ?? 0,
       batteryChargeKwh: round(batCharge, 2) ?? 0,
       batteryDischargeKwh: round(batDischarge, 2) ?? 0,
+      hourlyImportKwh: hourlyImport.map((v) => round(v, 3) ?? 0),
+      hourlyExportKwh: hourlyExport.map((v) => round(v, 3) ?? 0),
+      hourlyPvKwh: hourlyPv.map((v) => round(v, 3) ?? 0),
     },
   };
 }

@@ -243,7 +243,7 @@ export function sessionToAppConfig(s: WorkerSession): AppConfig {
   };
 }
 
-export function sessionToPublicConfig(s: WorkerSession): PublicConfig {
+export function sessionToPublicConfig(s: WorkerSession, d1Synced = false): PublicConfig {
   return {
     configured: s.configured,
     authMode: s.authMode,
@@ -273,5 +273,6 @@ export function sessionToPublicConfig(s: WorkerSession): PublicConfig {
     weather: s.weather,
     solarArray: s.solarArray,
     savedDevices: s.savedDevices ?? [],
+    d1Synced,
   };
 }

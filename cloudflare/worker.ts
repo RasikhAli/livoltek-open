@@ -28,6 +28,16 @@ import type {
   ServerRegion,
 } from '../server/types';
 import { WeatherService } from '../server/weatherService';
+import {
+  applySyncedSettings,
+  extractSyncableSettings,
+  loadDailyHistory,
+  loadUserSettings,
+  saveUserSettings,
+  upsertDailyHistoryBatch,
+  userKeyForSession,
+  type D1Database,
+} from './d1Store';
 import { md5Hex } from './md5';
 import {
   buildSetCookie,
@@ -45,6 +55,7 @@ import {
 export interface Env {
   ASSETS: { fetch(req: Request): Promise<Response> };
   SESSION_SECRET?: string;
+  DB?: D1Database;
 }
 
 const SECURITY_HEADERS: Record<string, string> = {
@@ -192,10 +203,23 @@ function resolveRequestTzOffsetMin(request: Request, url: URL): number {
   return 0;
 }
 
+function computeActiveCycleStartKey(nowMs: number, tzOffsetMin: number, billingCycleDay = 1): string {
+  const cycleDay = Math.max(1, Math.min(28, Math.round(billingCycleDay)));
+  const shifted = new Date(nowMs + tzOffsetMin * 60_000);
+  const y = shifted.getUTCFullYear();
+  const m = shifted.getUTCMonth();
+  const d = shifted.getUTCDate();
+  const startMonth = d >= cycleDay ? m : m - 1;
+  const startDt = new Date(Date.UTC(y, startMonth, cycleDay));
+  return `${startDt.getUTCFullYear()}-${String(startDt.getUTCMonth() + 1).padStart(2, '0')}-${String(startDt.getUTCDate()).padStart(2, '0')}`;
+}
+
 async function fetchPortalLiveSnapshot(
   session: WorkerSession,
   includeWeek = false,
-  tzOffsetMin = 0
+  tzOffsetMin = 0,
+  db?: D1Database,
+  userKey?: string | null
 ): Promise<DashboardSnapshot> {
   const appCfg = sessionToAppConfig(session);
   const baseUrl = resolvePortalUrl(session.serverRegion, session.customServerUrl);
@@ -215,9 +239,24 @@ async function fetchPortalLiveSnapshot(
   let alarms: Record<string, unknown>[] | null = null;
   let todayCurve: PowerCurvePoint[] = [];
   let todayIntegrated: IntegratedPortalEnergy | null = null;
-  const dailyHistory: DailyHistoryPoint[] = [];
+  const dailyMap = new Map<string, DailyHistoryPoint>();
+  const toPersist: DailyHistoryPoint[] = [];
   const errors: string[] = [];
   let okCount = 0;
+
+  // Hydrate persisted daily history from Cloudflare D1 (up to 365 days)
+  const d1Active = Boolean(db && userKey);
+  if (db && userKey) {
+    try {
+      const sinceKey = dateKeyWithOffset(now - 365 * 86_400_000, tzOffsetMin);
+      const cachedDays = await loadDailyHistory(db, userKey, sinceKey);
+      for (const cd of cachedDays) {
+        dailyMap.set(cd.date, cd);
+      }
+    } catch {
+      // D1 read failure must never break live monitoring
+    }
+  }
 
   const stationId = session.portalStationId || session.siteId;
 
@@ -282,13 +321,18 @@ async function fetchPortalLiveSnapshot(
         if (parsed.energy.hasRealData && parsed.points.length > 0) {
           todayCurve = parsed.points;
           todayIntegrated = parsed.energy;
-          dailyHistory.push({
+          const todayEntry: DailyHistoryPoint = {
             date: todayStr,
             label: formatShortDate(todayStr),
             pvYieldKwh: parsed.energy.pvYieldKwh,
             gridImportKwh: parsed.energy.gridImportKwh,
             gridExportKwh: parsed.energy.gridExportKwh,
-          });
+            hourlyImportKwh: parsed.energy.hourlyImportKwh,
+            hourlyExportKwh: parsed.energy.hourlyExportKwh,
+            hourlyPvKwh: parsed.energy.hourlyPvKwh,
+          };
+          dailyMap.set(todayStr, todayEntry);
+          toPersist.push(todayEntry);
         }
       }
     } else {
@@ -296,31 +340,65 @@ async function fetchPortalLiveSnapshot(
     }
   }
 
-  if (includeWeek && stationId && okCount > 0) {
-    const prevDays: string[] = [];
-    for (let d = 6; d >= 1; d--) {
-      prevDays.push(dateKeyWithOffset(now - d * 86_400_000, tzOffsetMin));
+  // Backfill missing past days of the active billing cycle (and at least last 6 days).
+  // Once stored in D1, past days are NEVER re-fetched. Capped at 10 days/call to stay well
+  // within Cloudflare Workers free-tier subrequest limits.
+  if (stationId && okCount > 0) {
+    const cycleStartKey = computeActiveCycleStartKey(now, tzOffsetMin, session.tariff.billingCycleDay ?? 1);
+    const lookbackStart = includeWeek
+      ? dateKeyWithOffset(now - 30 * 86_400_000, tzOffsetMin)
+      : dateKeyWithOffset(now - 6 * 86_400_000, tzOffsetMin);
+    const earliestNeeded = cycleStartKey < lookbackStart ? cycleStartKey : lookbackStart;
+
+    const missingDays: string[] = [];
+    for (let d = 1; d <= 31; d++) {
+      const ds = dateKeyWithOffset(now - d * 86_400_000, tzOffsetMin);
+      if (ds < earliestNeeded) break;
+      const existing = dailyMap.get(ds);
+      const needsFetch = !existing || (d1Active && !existing.hourlyImportKwh);
+      if (needsFetch) {
+        missingDays.push(ds);
+        if (missingDays.length >= 10) break;
+      }
     }
-    const weekRes = await Promise.allSettled(
-      prevDays.map((ds) => fetchPortalDaySample(baseUrl, token, stationId, ds))
-    );
-    for (let i = 0; i < prevDays.length; i++) {
-      const wr = weekRes[i];
-      if (wr.status === 'fulfilled' && Array.isArray(wr.value)) {
-        const parsed = parsePortalDaySample(wr.value, now, false, tzOffsetMin);
-        if (parsed.energy.hasRealData) {
-          dailyHistory.push({
-            date: prevDays[i],
-            label: formatShortDate(prevDays[i]),
-            pvYieldKwh: parsed.energy.pvYieldKwh,
-            gridImportKwh: parsed.energy.gridImportKwh,
-            gridExportKwh: parsed.energy.gridExportKwh,
-          });
+
+    if (missingDays.length > 0 && (d1Active || includeWeek || missingDays.length <= 6)) {
+      const backfillRes = await Promise.allSettled(
+        missingDays.map((ds) => fetchPortalDaySample(baseUrl, token, stationId, ds))
+      );
+      for (let i = 0; i < missingDays.length; i++) {
+        const wr = backfillRes[i];
+        if (wr.status === 'fulfilled' && Array.isArray(wr.value)) {
+          const parsed = parsePortalDaySample(wr.value, now, false, tzOffsetMin);
+          if (parsed.energy.hasRealData) {
+            const pt: DailyHistoryPoint = {
+              date: missingDays[i],
+              label: formatShortDate(missingDays[i]),
+              pvYieldKwh: parsed.energy.pvYieldKwh,
+              gridImportKwh: parsed.energy.gridImportKwh,
+              gridExportKwh: parsed.energy.gridExportKwh,
+              hourlyImportKwh: parsed.energy.hourlyImportKwh,
+              hourlyExportKwh: parsed.energy.hourlyExportKwh,
+              hourlyPvKwh: parsed.energy.hourlyPvKwh,
+            };
+            dailyMap.set(missingDays[i], pt);
+            toPersist.push(pt);
+          }
         }
       }
     }
-    dailyHistory.sort((a, b) => a.date.localeCompare(b.date));
   }
+
+  // Persist newly fetched daily summaries + 24h peak/off-peak buckets to D1
+  if (db && userKey && toPersist.length > 0) {
+    try {
+      await upsertDailyHistoryBatch(db, userKey, toPersist);
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  const dailyHistory = Array.from(dailyMap.values()).sort((a, b) => a.date.localeCompare(b.date));
 
   const conn: ConnectionState = {
     status: okCount === jobs.length ? 'connected' : okCount > 0 ? 'degraded' : 'disconnected',
@@ -391,14 +469,14 @@ async function fetchPortalLiveSnapshot(
     outages: [],
     recentAlerts: [],
     storage: {
-      backend: 'json',
+      backend: d1Active ? 'd1' : 'json',
       sampleCount: todayCurve.length,
       dailyCount: dailyHistory.length,
       outageCount: 0,
       alertCount: 0,
       oldestDate: dailyHistory[0]?.date ?? null,
       newestDate: dailyHistory[dailyHistory.length - 1]?.date ?? null,
-      retentionDays: 7,
+      retentionDays: d1Active ? 365 : 7,
     },
   };
 }
@@ -473,11 +551,13 @@ async function fetchOpenApiLiveSnapshot(session: WorkerSession): Promise<Dashboa
 async function fetchSessionSnapshot(
   session: WorkerSession,
   includeWeek = false,
-  tzOffsetMin = 0
+  tzOffsetMin = 0,
+  db?: D1Database,
+  userKey?: string | null
 ): Promise<DashboardSnapshot> {
   if (!session.configured) return buildUnconfiguredSnapshot();
   if (session.authMode === 'openapi') return fetchOpenApiLiveSnapshot(session);
-  return fetchPortalLiveSnapshot(session, includeWeek, tzOffsetMin);
+  return fetchPortalLiveSnapshot(session, includeWeek, tzOffsetMin, db, userKey);
 }
 
 export default {
@@ -493,18 +573,35 @@ export default {
     const tzOffsetMin = resolveRequestTzOffsetMin(request, url);
 
     const cookies = parseCookies(request.headers.get('Cookie'));
-    const session =
+    const rawSession =
       (await decodeCookieValue<WorkerSession>(cookies[SESSION_COOKIE_NAME], env.SESSION_SECRET)) ??
       createEmptySession();
+
+    // Hydrate user preferences (tariff, battery kWh, array, weather) from Cloudflare D1 when bound
+    const userKey = env.DB ? await userKeyForSession(rawSession) : null;
+    let session = rawSession;
+    let d1Synced = false;
+    if (env.DB && userKey) {
+      try {
+        const synced = await loadUserSettings(env.DB, userKey);
+        if (synced) {
+          session = applySyncedSettings(rawSession, synced);
+        }
+        d1Synced = true;
+      } catch {
+        // Gracefully stay on cookie session if D1 is unreachable
+      }
+    }
 
     try {
       // ── Health ────────────────────────────────────────────────────────
       if (pathname === '/api/health') {
         return jsonResp({
           ok: true,
-          version: '2.0.0',
+          version: '2.1.0',
           runtime: 'cloudflare-workers',
           stateless: true,
+          d1Synced: Boolean(env.DB),
           configured: session.configured,
           mode: session.configured ? session.authMode : 'unconfigured',
           status: session.configured ? 'connected' : 'unconfigured',
@@ -513,7 +610,7 @@ export default {
 
       // ── Config read ───────────────────────────────────────────────────
       if (pathname === '/api/config' && request.method === 'GET') {
-        return jsonResp(sessionToPublicConfig(session));
+        return jsonResp(sessionToPublicConfig(session, d1Synced));
       }
 
       // ── Captcha ───────────────────────────────────────────────────────
@@ -628,7 +725,7 @@ export default {
           customServerUrl?: string;
         }>(cookies[TEMP_PORTAL_TOKEN_COOKIE], env.SESSION_SECRET);
 
-        const next: WorkerSession = {
+        let next: WorkerSession = {
           ...session,
           configured: true,
           authMode: body.authMode === 'openapi' ? 'openapi' : body.authMode === 'portal' ? 'portal' : session.authMode,
@@ -692,13 +789,37 @@ export default {
           next.portalTokenExpMs = client.tokenExpiresAt ?? undefined;
         }
 
+        // If signing in on a new device without sending settings, pull saved tariff/array/weather from D1
+        const nextUserKey = env.DB ? await userKeyForSession(next) : null;
+        let nextD1Synced = false;
+        if (env.DB && nextUserKey) {
+          try {
+            const hasExplicitSettings = Boolean(
+              body.tariff ||
+                body.weather ||
+                body.solarArray ||
+                body.batteryCapacityKwh !== undefined ||
+                body.batteryReserveSoc !== undefined
+            );
+            if (!hasExplicitSettings) {
+              const existing = await loadUserSettings(env.DB, nextUserKey);
+              if (existing) next = applySyncedSettings(next, existing);
+            } else {
+              await saveUserSettings(env.DB, nextUserKey, extractSyncableSettings(next));
+            }
+            nextD1Synced = true;
+          } catch {
+            // Non-fatal: still persist inside HttpOnly cookie
+          }
+        }
+
         const encoded = await encodeCookieValue(next, env.SESSION_SECRET);
         const headers = new Headers();
         headers.append('Set-Cookie', buildSetCookie(SESSION_COOKIE_NAME, encoded, request.url, 30 * 86400));
         headers.append('Set-Cookie', buildSetCookie(TEMP_PORTAL_TOKEN_COOKIE, '', request.url, 0));
 
-        const snapshot = await fetchSessionSnapshot(next, false, tzOffsetMin);
-        return jsonResp({ ok: true, config: sessionToPublicConfig(next), snapshot }, 200, headers);
+        const snapshot = await fetchSessionSnapshot(next, false, tzOffsetMin, env.DB, nextUserKey);
+        return jsonResp({ ok: true, config: sessionToPublicConfig(next, nextD1Synced), snapshot }, 200, headers);
       }
 
       // ── Switch Saved Device (Cookie session) ──────────────────────────
@@ -708,7 +829,7 @@ export default {
         if (!target) {
           return jsonResp({ ok: false, error: 'Saved device not found.' }, 404);
         }
-        const next: WorkerSession = {
+        let next: WorkerSession = {
           ...session,
           portalDeviceId: target.deviceId,
           portalStationId: target.stationId,
@@ -719,11 +840,22 @@ export default {
           deviceSn: target.sn,
           deviceModel: target.model,
         };
+        const nextUserKey = env.DB ? await userKeyForSession(next) : null;
+        let nextD1Synced = false;
+        if (env.DB && nextUserKey) {
+          try {
+            const existing = await loadUserSettings(env.DB, nextUserKey);
+            if (existing) next = applySyncedSettings(next, existing);
+            nextD1Synced = true;
+          } catch {
+            // Non-fatal
+          }
+        }
         const encoded = await encodeCookieValue(next, env.SESSION_SECRET);
         const headers = new Headers();
         headers.append('Set-Cookie', buildSetCookie(SESSION_COOKIE_NAME, encoded, request.url, 30 * 86400));
-        const snapshot = await fetchSessionSnapshot(next, false, tzOffsetMin);
-        return jsonResp({ ok: true, config: sessionToPublicConfig(next), snapshot }, 200, headers);
+        const snapshot = await fetchSessionSnapshot(next, false, tzOffsetMin, env.DB, nextUserKey);
+        return jsonResp({ ok: true, config: sessionToPublicConfig(next, nextD1Synced), snapshot }, 200, headers);
       }
 
       // ── Disconnect (clears cookies immediately) ───────────────────────
@@ -733,7 +865,7 @@ export default {
         headers.append('Set-Cookie', buildSetCookie(SESSION_COOKIE_NAME, '', request.url, 0));
         headers.append('Set-Cookie', buildSetCookie(TEMP_PORTAL_TOKEN_COOKIE, '', request.url, 0));
         return jsonResp(
-          { ok: true, config: sessionToPublicConfig(empty), snapshot: buildUnconfiguredSnapshot() },
+          { ok: true, config: sessionToPublicConfig(empty, false), snapshot: buildUnconfiguredSnapshot() },
           200,
           headers
         );
@@ -741,15 +873,15 @@ export default {
 
       // ── Live Dashboard / Manual Refresh ───────────────────────────────
       if (pathname === '/api/dashboard' || pathname === '/api/refresh') {
-        const snapshot = await fetchSessionSnapshot(session, false, tzOffsetMin);
+        const snapshot = await fetchSessionSnapshot(session, false, tzOffsetMin, env.DB, userKey);
         return jsonResp(snapshot);
       }
 
-      // ── History (directly from Livoltek APIs — zero DB needed!) ───────
+      // ── History (D1 365-day archive + Livoltek API fallback) ──────────
       if (pathname === '/api/history') {
         const range = url.searchParams.get('range') || 'today';
         if (!session.configured || session.authMode !== 'portal' || !session.portalToken) {
-          const snap = await fetchSessionSnapshot(session, false, tzOffsetMin);
+          const snap = await fetchSessionSnapshot(session, false, tzOffsetMin, env.DB, userKey);
           return jsonResp({ ok: true, range, points: snap.powerCurve, dailyHistory: snap.dailyHistory, hasData: snap.powerCurve.length > 0 });
         }
         const baseUrl = resolvePortalUrl(session.serverRegion, session.customServerUrl);
@@ -763,12 +895,12 @@ export default {
             range,
             points: parsed.energy.hasRealData ? parsed.points : [],
             dailyHistory: parsed.energy.hasRealData
-              ? [{ date: yDate, label: formatShortDate(yDate), pvYieldKwh: parsed.energy.pvYieldKwh, gridImportKwh: parsed.energy.gridImportKwh, gridExportKwh: parsed.energy.gridExportKwh }]
+              ? [{ date: yDate, label: formatShortDate(yDate), pvYieldKwh: parsed.energy.pvYieldKwh, gridImportKwh: parsed.energy.gridImportKwh, gridExportKwh: parsed.energy.gridExportKwh, hourlyImportKwh: parsed.energy.hourlyImportKwh, hourlyExportKwh: parsed.energy.hourlyExportKwh, hourlyPvKwh: parsed.energy.hourlyPvKwh }]
               : [],
             hasData: parsed.energy.hasRealData,
           });
         }
-        const snap = await fetchSessionSnapshot(session, range !== 'today', tzOffsetMin);
+        const snap = await fetchSessionSnapshot(session, range !== 'today', tzOffsetMin, env.DB, userKey);
         return jsonResp({
           ok: true,
           range,
@@ -803,6 +935,27 @@ export default {
         });
       }
       if (pathname === '/api/storage/stats') {
+        if (env.DB && userKey) {
+          try {
+            const sinceKey = dateKeyWithOffset(Date.now() - 365 * 86_400_000, tzOffsetMin);
+            const rows = await loadDailyHistory(env.DB, userKey, sinceKey);
+            return jsonResp({
+              ok: true,
+              stats: {
+                backend: 'd1',
+                sampleCount: 0,
+                dailyCount: rows.length,
+                outageCount: 0,
+                alertCount: 0,
+                oldestDate: rows[0]?.date ?? null,
+                newestDate: rows[rows.length - 1]?.date ?? null,
+                retentionDays: 365,
+              },
+            });
+          } catch {
+            // Fall through to stateless stub
+          }
+        }
         return jsonResp({
           ok: true,
           stats: { backend: 'json', sampleCount: 0, dailyCount: 0, outageCount: 0, alertCount: 0, oldestDate: null, newestDate: null, retentionDays: 7 },
