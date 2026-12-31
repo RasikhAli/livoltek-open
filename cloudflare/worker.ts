@@ -789,22 +789,37 @@ export default {
           next.portalTokenExpMs = client.tokenExpiresAt ?? undefined;
         }
 
-        // If signing in on a new device without sending settings, pull saved tariff/array/weather from D1
+        // Cross-device D1 sync: on fresh sign-in (new device), hydrate saved settings
+        // without ever overwriting them with empty defaults or ConnectScreen placeholders.
         const nextUserKey = env.DB ? await userKeyForSession(next) : null;
         let nextD1Synced = false;
         if (env.DB && nextUserKey) {
           try {
+            const isFreshSignIn = !session.configured;
+            const explicitPositiveBatCap =
+              typeof body.batteryCapacityKwh === 'number' && body.batteryCapacityKwh > 0;
             const hasExplicitSettings = Boolean(
               body.tariff ||
                 body.weather ||
                 body.solarArray ||
-                body.batteryCapacityKwh !== undefined ||
-                body.batteryReserveSoc !== undefined
+                body.batteryReserveSoc !== undefined ||
+                explicitPositiveBatCap ||
+                (!isFreshSignIn && body.batteryCapacityKwh !== undefined)
             );
-            if (!hasExplicitSettings) {
-              const existing = await loadUserSettings(env.DB, nextUserKey);
-              if (existing) next = applySyncedSettings(next, existing);
-            } else {
+            const existing = await loadUserSettings(env.DB, nextUserKey);
+            if (isFreshSignIn && existing) {
+              next = applySyncedSettings(next, existing);
+              if (explicitPositiveBatCap) {
+                next.batteryCapacityKwh = Number(body.batteryCapacityKwh);
+              }
+              if (body.tariff) next.tariff = { ...next.tariff, ...body.tariff };
+              if (body.weather) next.weather = { ...next.weather, ...body.weather };
+              if (body.solarArray) next.solarArray = { ...next.solarArray, ...body.solarArray };
+              if (body.batteryReserveSoc !== undefined) {
+                next.batteryReserveSoc = Math.max(0, Math.min(100, Number(body.batteryReserveSoc)));
+              }
+            }
+            if (hasExplicitSettings) {
               await saveUserSettings(env.DB, nextUserKey, extractSyncableSettings(next));
             }
             nextD1Synced = true;

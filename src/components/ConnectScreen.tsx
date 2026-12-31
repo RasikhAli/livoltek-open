@@ -177,7 +177,7 @@ export function ConnectionForm({
           deviceSn: dev.sn,
           deviceModel: dev.model,
           pollIntervalSec,
-          batteryCapacityKwh: batteryCapacityKwh ? Number(batteryCapacityKwh) : 0,
+          batteryCapacityKwh: batteryCapacityKwh ? Number(batteryCapacityKwh) : undefined,
         });
         if (!saved.ok) {
           setError(saved.error || 'Failed to save connection settings.');
@@ -217,7 +217,7 @@ export function ConnectionForm({
         deviceSn: dev?.sn ?? existingConfig?.deviceSn,
         deviceModel: dev?.model ?? existingConfig?.deviceModel,
         pollIntervalSec,
-        batteryCapacityKwh: batteryCapacityKwh ? Number(batteryCapacityKwh) : 0,
+        batteryCapacityKwh: batteryCapacityKwh ? Number(batteryCapacityKwh) : undefined,
       });
       if (!saved.ok) {
         setError(saved.error || 'Failed to save settings.');
@@ -283,7 +283,7 @@ export function ConnectionForm({
         deviceSn: selectedDeviceSn.trim(),
         deviceModel: devObj?.model ?? existingConfig?.deviceModel ?? '',
         pollIntervalSec,
-        batteryCapacityKwh: batteryCapacityKwh ? Number(batteryCapacityKwh) : 0,
+        batteryCapacityKwh: batteryCapacityKwh ? Number(batteryCapacityKwh) : undefined,
       });
       if (!saved.ok) {
         setError(saved.error || 'Failed to save configuration.');

@@ -1,5 +1,11 @@
 import crypto from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
+import {
+  saveUserSettings,
+  userKeyForSession,
+  type D1Database,
+  type D1PreparedStatement,
+} from '../cloudflare/d1Store';
 import { md5Hex } from '../cloudflare/md5';
 import {
   createEmptySession,
@@ -98,5 +104,105 @@ describe('Cloudflare Worker fetch handler', () => {
     const clearJson = (await clearRes.json()) as { ok: boolean; cleared: number };
     expect(clearJson.ok).toBe(true);
     expect(clearJson.cleared).toBe(0);
+  });
+
+  it('hydrates D1 tariff settings on fresh sign-in without overwriting with ConnectScreen defaults', async () => {
+    const settings = new Map<string, string>();
+    const db: D1Database = {
+      async exec() { return {}; },
+      prepare(query: string): D1PreparedStatement {
+        let args: unknown[] = [];
+        const stmt: D1PreparedStatement = {
+          bind(...vals: unknown[]) { args = vals; return stmt; },
+          async first<T = Record<string, unknown>>() {
+            if (query.includes('FROM user_settings')) {
+              const raw = settings.get(String(args[0]));
+              return (raw ? { settings_json: raw } : null) as T | null;
+            }
+            return null;
+          },
+          async all<T = Record<string, unknown>>() { return { results: [] as T[] }; },
+          async run() {
+            if (query.includes('INTO user_settings')) {
+              settings.set(String(args[0]), String(args[1]));
+            }
+            return { success: true };
+          },
+        };
+        return stmt;
+      },
+      async batch(stmts: D1PreparedStatement[]) {
+        const out: unknown[] = [];
+        for (const s of stmts) out.push(await s.run());
+        return out;
+      },
+    };
+
+    const existingSession = {
+      ...createEmptySession(),
+      configured: true,
+      authMode: 'portal' as const,
+      serverRegion: 'international' as const,
+      portalAccount: 'alice@example.com',
+      deviceSn: 'SN-TEST-1',
+      portalDeviceId: 'dev-1',
+      portalStationId: 'st-1',
+    };
+    const uk = (await userKeyForSession(existingSession))!;
+    await saveUserSettings(db, uk, {
+      tariff: {
+        ...createEmptySession().tariff,
+        enabled: true,
+        currency: 'PKR',
+        importRate: 34,
+        peakEnabled: true,
+        peakRate: 47,
+        peakStartHour: 17,
+        peakEndHour: 22,
+        billingCycleDay: 28,
+        monthlyBudget: 15000,
+      },
+      batteryCapacityKwh: 10.24,
+    });
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async () =>
+      new Response(JSON.stringify({ msg_code: 'operate.success', data: {} }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    ) as unknown as typeof fetch;
+
+    try {
+      const env = { ...makeEnv(), DB: db };
+      // Simulate fresh device with NO session cookie sending batteryCapacityKwh: 0
+      const res = await worker.fetch(
+        new Request('https://example.workers.dev/api/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            authMode: 'portal',
+            serverRegion: 'international',
+            portalAccount: 'alice@example.com',
+            portalDeviceId: 'dev-1',
+            portalStationId: 'st-1',
+            deviceSn: 'SN-TEST-1',
+            batteryCapacityKwh: 0,
+          }),
+        }),
+        env
+      );
+      expect(res.status).toBe(200);
+      const data = (await res.json()) as { ok: boolean; config: { d1Synced: boolean; batteryCapacityKwh: number; tariff: { enabled: boolean; importRate: number; peakRate: number; monthlyBudget: number } } };
+      expect(data.ok).toBe(true);
+      expect(data.config.d1Synced).toBe(true);
+      expect(data.config.tariff.enabled).toBe(true);
+      expect(data.config.tariff.importRate).toBe(34);
+      expect(data.config.tariff.peakRate).toBe(47);
+      expect(data.config.tariff.monthlyBudget).toBe(15000);
+      expect(data.config.batteryCapacityKwh).toBe(10.24);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });
